@@ -2,6 +2,7 @@
 # except the two `*-sepolia` targets, which a human runs.
 
 SHELL := /bin/bash
+export PATH := $(HOME)/.foundry/bin:$(HOME)/.local/bin:$(PATH)
 .DEFAULT_GOAL := help
 
 HALMOS_VERSION ?= 0.3.3

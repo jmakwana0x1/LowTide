@@ -3,6 +3,7 @@
 # Exit 2 prevents the stop and feeds the failure back to Claude. After three consecutive failed
 # attempts it lets Claude stop, so a stuck build surfaces to Jay instead of looping.
 set -uo pipefail
+export PATH="$HOME/.foundry/bin:$HOME/.local/bin:$PATH"
 
 cat >/dev/null   # consume the hook input; this hook needs none of it
 cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
