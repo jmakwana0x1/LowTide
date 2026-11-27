@@ -14,7 +14,7 @@ Status: in development. Start with the specification and the property catalogue;
 ## Context
 
 - [Architecture](docs/ARCHITECTURE.md): files, storage, call flows, gas model, reuse from KEEL
-- [Decisions](docs/DECISIONS.md): fourteen short decision records
+- [Decisions](docs/DECISIONS.md): fifteen short decision records
 - [Threat model](docs/THREAT_MODEL.md): attacks, mitigations and the property that tests each
 - [Prior art](docs/PRIOR_ART.md): neighbours in the UHI directory and in production, and what is new
 - [Testing](docs/TESTING.md): engines, handler design, commands, reports

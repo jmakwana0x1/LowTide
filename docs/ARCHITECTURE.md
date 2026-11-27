@@ -55,7 +55,10 @@ Per pool, keyed by `PoolId`:
 | `config` | `PoolConfig` (3 slots) | `createPool` | every open |
 | `open` | `OpenState` (about 6 slots) | open, swaps | swaps, LP callbacks |
 | `withheld` | `{uint128 bid, uint128 ask, uint64 lastBlock}` | aged removals, open | open |
-| `ring[64]` | `BlockRecord` (3 slots each) | open and swaps while young lots exist | exit pricing |
+| `ring[256]` | `BlockRecord` (4 slots: `uint48` block, safe for about 8.9 million years of 1-second blocks, `uint160` `p_b`, `uint40` entry index and `uint8` flags; then `P`, `V` and `Yhat` as `uint128` pairs per side) | open and swaps while young lots exist | exit pricing |
+| `youngNet[tick]` | `int128` ghost book of young liquidity (SPEC 8.1) | adds, removals, expiries | open (pointer move and ghost walk) |
+| `youngPointer` | `{int24 tick, uint160 sqrtPriceX96, uint128 active}` young liquidity active at the last open's `slot0` tick | open, adds, removals, expiries | open |
+| `expiryQueue` | FIFO of `{positionKey, lotIndex}` with head and tail | adds, open, `expire` | open, `expire` |
 | `youngUntil` | `uint64` | adds | open |
 | `entries[]` | `Entry` (3 slots each) | close of a surcharged block | settlement, forfeits |
 
@@ -67,7 +70,7 @@ Per position, keyed by the v4 position key `keccak256(sender, tickLower, tickUpp
 | `cursor` | `uint64` next entry index | settlement | settlement |
 | `owed` | `uint128 owed0, uint128 owed1` | settlement, forfeits, claims | claims |
 | `segments[]` | `Segment` (1 slot each) | every change | settlement, forfeits |
-| `lots[]` | `Lot` (1 slot each, young only) | adds, removals | removals |
+| `lots[]` | `Lot` (1 slot each, stable index, kept until expired) | adds, removals, expiries | removals, expiries |
 | `receipt` | `Receipt` (7 slots) | callbacks, settlement | views, consumers |
 
 ## 4. Call flows
@@ -151,7 +154,9 @@ flowchart TD
 | Later swap, no surcharge | 1 to 2 warm reads | publish actual |
 | Surcharged swap | fee math, ERC-6909 mint, two counters | publish actual |
 | Aged removal | lot match, two closed forms, segment | publish actual |
-| Young removal | up to `k` ring records and their entries | publish actual |
+| First call of a block with young lots | the ghost walk (one extra read per step) plus young-pointer crossings since the last open plus up to `EXPIRY_PER_OPEN` expiries; published with and without young lots | publish actual |
+| Young removal | up to `k` = 128 ring records and their entries, plus the ghost-book update; published at `k` and at a short stay | publish actual |
+| `expire(poolId, n)` | per lot: two `youngNet` writes and a queue pop | publish actual |
 | Settlement | per entry: 3 reads, 2 closed forms | publish actual |
 
 Every row is a `vm.startSnapshotGas` test in `test/gas/`, and `forge snapshot --check` gates regressions in CI. The README table is generated from `snapshots/` by `make report`; numbers are never typed by hand.

@@ -6,7 +6,7 @@ pragma solidity 0.8.26;
 uint256 constant MAX_WALK_STEPS = 32;
 
 /// @dev Global constant: block records kept for exit pricing (SPEC 2.2). At least `MAX_MIN_STAY_BLOCKS`.
-uint256 constant RING_SIZE = 64;
+uint256 constant RING_SIZE = 256;
 
 /// @dev Global constant: fixed-point scale of entry rates `w` (SPEC 2.2), 2^96.
 uint256 constant RATE_SCALE = 1 << 96;
@@ -34,7 +34,7 @@ uint32 constant MAX_HALF_LIFE_BLOCKS = 1 << 24;
 /// @dev Lower bound of `minStayBlocks`, in blocks (SPEC 2.1).
 uint16 constant MIN_MIN_STAY_BLOCKS = 1;
 /// @dev Upper bound of `minStayBlocks`, in blocks (SPEC 2.1). Never above `RING_SIZE` (SPEC 2.2).
-uint16 constant MAX_MIN_STAY_BLOCKS = 64;
+uint16 constant MAX_MIN_STAY_BLOCKS = 256;
 
 /// @notice A side of the book (SPEC 1).
 /// @dev `BID`: the price falls, `zeroForOne` swaps, token0 is the input. `ASK`: the price rises, `oneForZero`
@@ -69,7 +69,7 @@ enum ConfigField {
 /// @param thresholdBps Shortfall `s0` below which the rate is zero, in basis points. 0 to 9,000.
 /// @param maxRatePips Rate at zero priced depth, in pips. 1 to 50,000.
 /// @param halfLifeBlocks Half-life `H` of withheld depth, in blocks. 1 to 2^24.
-/// @param minStayBlocks `k`, the age below which liquidity is young, in blocks. 1 to 64.
+/// @param minStayBlocks `k`, the age below which liquidity is young, in blocks. 1 to 256.
 /// @param targetBid `T_bid`, the bid-side depth target, in token0. Greater than zero.
 /// @param targetAsk `T_ask`, the ask-side depth target, in token1. Greater than zero.
 /// @param curator Recorded for receipts and events; holds no privileges in v1. Zero means the caller.

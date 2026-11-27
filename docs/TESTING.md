@@ -49,12 +49,13 @@ One handler, used by Foundry invariants and, through Chimera, by Echidna and Med
 | `youngLP` | Adds and removes within `k` blocks |
 | `jit` | Adds, swaps and removes in the same block |
 | `spoofer` | Adds at the end of block N, swaps at the top of N + 1, removes |
+| `splitSpoofer` | Same as `spoofer`, with the liquidity split across 1 to 8 lots and up to 3 owners (X-06) |
 | `trader` | Exact input and exact output in both directions, sizes from dust to beyond the band |
 | `withdrawer` | Removes aged liquidity while a side is short |
 | `settler` | Settles random positions with random page sizes, and claims |
 | `clock` | Advances 1 to 3 blocks (`max_block_delay = 3`), so block boundaries are fuzzed |
 
-**Ghost variables.** `ghost_collected[currency]`, `ghost_claimed[currency]`, `ghost_refund[currency]`, `ghost_forfeit[currency]`, `ghost_spoofSaved[currency]` (the spoofer's own volume times the counterfactual rate difference, recomputed independently), `ghost_rateAtOpen[block][side]`, and `ghost_hookReverts` (incremented when a swap reverts with a selector from `src/`).
+**Ghost variables.** `ghost_collected[currency]`, `ghost_claimed[currency]`, `ghost_refund[currency]`, `ghost_forfeit[currency]`, `ghost_spoofSaved[currency]` (the spoofer's own volume times the counterfactual rate difference, recomputed independently), `ghost_jointDiscount[block][side]` (`J` recomputed from a brute-force sum of the handler's young lots' contributions at each open), `ghost_rateAtOpen[block][side]`, and `ghost_hookReverts` (incremented when a swap reverts with a selector from `src/`).
 
 **Rules.** Inputs use `bound`, never `vm.assume` on wide domains. `targetSelector` restricts fuzzing to handler entrypoints. A call-summary invariant proves every action ran. `afterInvariant` settles every position fully and checks D-01, D-02 and D-05 on the final state against `ReferenceLedger`.
 

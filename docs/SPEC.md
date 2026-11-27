@@ -1,12 +1,12 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.0.2, 2026-11-27. Status: normative.
+Version 1.1.0, 2026-11-27. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
 ## 0. The mechanism in one paragraph
 
-LOWTIDE is a Uniswap v4 hook that makes executable depth the unit of both price and pay. At the first hook call of every block it measures, exactly, how much input it takes to move the pool's price 2% up and 2% down. When that depth, plus depth recently withdrawn by established LPs, falls short of a curator's target, swaps that consume the short side pay a surcharge. The surcharge is collected as hook-owned ERC-6909 claims and paid, block by block, to the liquidity that was present at that block's open, pro rata to each position's exact contribution to the short side's band depth. Liquidity that leaves within `k` blocks keeps nothing it earned and refunds the surcharge discount its presence created. Every position carries an on-chain receipt of what it supplied, earned, withdrew and refunded during shortfalls, which other contracts can read.
+LOWTIDE is a Uniswap v4 hook that makes executable depth the unit of both price and pay. At the first hook call of every block it measures, exactly, how much input it takes to move the pool's price 2% up and 2% down. When that depth, plus depth recently withdrawn by established LPs, falls short of a curator's target, swaps that consume the short side pay a surcharge. The surcharge is collected as hook-owned ERC-6909 claims and paid, block by block, to the liquidity that was present at that block's open, pro rata to each position's exact contribution to the short side's band depth. Liquidity that leaves within `k` blocks keeps nothing it earned and refunds the surcharge discount its presence created, alone or together with the other young liquidity in the book. Every position carries an on-chain receipt of what it supplied, earned, withdrew and refunded during shortfalls, which other contracts can read.
 
 ## 1. Terms
 
@@ -24,7 +24,7 @@ LOWTIDE is a Uniswap v4 hook that makes executable depth the unit of both price 
 | Contribution `c(L, [l, u), b, s)` | The closed-form share of `D_s(b)` supplied by liquidity `L` on ticks `[l, u)`, rounded down (section 4.4). |
 | Entry | The record of a closed block that collected surcharge: `(block, p_b, w_bid, w_ask)`. |
 | Lot | Liquidity added to a position in one block. A lot is young while `block.number - addBlock < k`. |
-| Refund | What a young exit pays back: the surcharge discount its presence created (section 8.3). |
+| Refund | What a young exit pays back: the surcharge discount its presence created, alone or as its share of the joint discount of all young liquidity (section 8.3). |
 | Forfeit | What a young exit gives up: everything it earned while young (section 8.2). |
 | Receipt | The cumulative per-position record of section 9. |
 
@@ -37,8 +37,8 @@ LOWTIDE is a Uniswap v4 hook that makes executable depth the unit of both price 
 | `bandBps` | `uint16` | 200 | 50 to 1,000 | Half-width `x` of the band. 200 is the industry's plus or minus 2% depth. |
 | `thresholdBps` | `uint16` | 2,500 | 0 to 9,000 | Shortfall `s0` below which the rate is zero. |
 | `maxRatePips` | `uint24` | 10,000 | 1 to 50,000 | Rate at zero priced depth. 10,000 pips is 1.00%. |
-| `halfLifeBlocks` | `uint32` | 300 | 1 to 2^24 | Half-life `H` of withheld depth. 300 blocks is five minutes on Unichain. |
-| `minStayBlocks` | `uint16` | 32 | 1 to 64 | `k`, the age below which liquidity is young. |
+| `halfLifeBlocks` | `uint32` | 60 | 1 to 2^24 | Half-life `H` of withheld depth. 60 blocks is about one minute on Unichain. |
+| `minStayBlocks` | `uint16` | 128 | 1 to 256 | `k`, the age below which liquidity is young. 128 blocks is about two minutes on Unichain. |
 | `targetBid` | `uint128` | none | greater than 0 | `T_bid`, in token0. |
 | `targetAsk` | `uint128` | none | greater than 0 | `T_ask`, in token1. |
 | `curator` | `address` | caller | any | Recorded for receipts and events. Holds no privileges in v1. |
@@ -48,9 +48,10 @@ LOWTIDE is a Uniswap v4 hook that makes executable depth the unit of both price 
 | Name | Value | Meaning |
 |---|---|---|
 | `MAX_WALK_STEPS` | 32 | Steps per side the meter may take. Registration guarantees a full walk fits (section 2.3). |
-| `RING_SIZE` | 64 | Block records kept for exit pricing. Must be at least the largest `minStayBlocks`. |
+| `RING_SIZE` | 256 | Block records kept for exit pricing. Must be at least the largest `minStayBlocks`. |
 | `RATE_SCALE` | 2^96 | Fixed-point scale of entry rates `w`. |
 | `PIPS` | 1,000,000 | Rate denominator. |
+| `EXPIRY_PER_OPEN` | 8 | Young lots the open expires from the FIFO queue (section 8.1). A permissionless `expire(poolId, n)` catches up the rest. |
 
 ### 2.3 Pool registration
 
@@ -70,9 +71,9 @@ LOWTIDE is a Uniswap v4 hook that makes executable depth the unit of both price 
 1. **Close the previous open block `q`.** For each side with `S_s(q) > 0`: if `D_s(q)` is exact and nonzero, set `w_s(q) = floor(S_s(q) * RATE_SCALE / D_s(q))`; otherwise carry `S_s(q)` forward into block `b`'s `S_s`. If either `w_s(q)` is nonzero, append `Entry{q, p_q, w_bid, w_ask}` and write its index into `q`'s ring record when one exists.
 2. **Read the open price** `p_b` and the active liquidity from the PoolManager through `StateLibrary`.
 3. **Read withheld depth** at block `b` (section 5.2). The open reads the decayed value; it never writes it back.
-4. **Measure both sides** (section 4). The walk is `FULL` when the ring is active (some lot is younger than `k`, section 8) and `EARLY_STOP` otherwise. An early-stop walk ends as soon as accumulated depth reaches `T_s * (1 - s0) - W_s`, which proves the rate is zero without walking the rest of the band.
+4. **Measure both sides** (section 4). The walk is `FULL` when the ring is active (some lot is younger than `k`, section 8) and `EARLY_STOP` otherwise. An early-stop walk ends as soon as accumulated depth reaches `T_s * (1 - s0) - W_s`, which proves the rate is zero without walking the rest of the band. Before measuring, the open expires up to `EXPIRY_PER_OPEN` matured lots and moves the young pointer to `p_b`; a `FULL` walk also walks the ghost book of young liquidity alongside the pool and yields `Yhat_s(b)` (section 8.3).
 5. **Price both sides** (section 5.3). A declined measurement (section 4.3) prices its side at zero.
-6. **Store the open**: `{block, p_b, D_bid, D_ask, exactness flags, P_bid, P_ask, r_bid, r_ask, S_bid, S_ask}`, and, when the ring is active, a ring record `{block, p_b, P_bid, P_ask, V_bid = 0, V_ask = 0, entryIndex = none}` at slot `b % RING_SIZE`.
+6. **Store the open**: `{block, p_b, D_bid, D_ask, exactness flags, P_bid, P_ask, r_bid, r_ask, S_bid, S_ask}`, and, when the ring is active, a ring record `{block, p_b, exactness flags, entryIndex = none, P_bid, P_ask, V_bid = 0, V_ask = 0, Yhat_bid, Yhat_ask}` at slot `b % RING_SIZE`, where `Yhat_s` is the ghost book's band depth at this open (section 8.3).
 
 The cache lives in storage keyed by block number. Transient storage resets per transaction, so it cannot carry a per-block measurement.
 
@@ -164,13 +165,17 @@ Per currency, at all times:
 
 `collected = claimed + owed + pending + open + dust`
 
-where `collected` is every fee and refund minted to the hook, `pending` is the earnings of existing entries not yet settled (computed by the test oracle), `open` is the current block's `S`, including carried surcharge and redistributed forfeits, and `dust >= 0` is rounding. Forfeits are not collected: they move value from `owed` or `pending` into `open`, so they preserve the identity. The hook's ERC-6909 balance always covers `owed + pending + open` (properties D-01 and D-02).
+where `collected` is every fee and refund minted to the hook in that currency, including refund parts converted into it from the other side's currency (section 8.3), `pending` is the earnings of existing entries not yet settled (computed by the test oracle), `open` is the current block's `S`, including carried surcharge and redistributed forfeits, and `dust >= 0` is rounding. Forfeits are not collected: they move value from `owed` or `pending` into `open`, so they preserve the identity. The hook's ERC-6909 balance always covers `owed + pending + open` (properties D-01 and D-02).
 
 ## 8. Exit pricing
 
 ### 8.1 Lots
 
-Every add creates `Lot{addBlock: b, liquidity: x}`. A removal at block `b` consumes the youngest lots first. The part drawn from lots with `b - addBlock < k` is young; the rest is aged. Lots older than `k` are merged into the aged remainder. The pool tracks `youngUntil = max(addBlock + k)`; the ring is active while `block.number < youngUntil`.
+Every add creates `Lot{addBlock: b, liquidity: x}`; adds to one position in one block merge into one lot, which keeps a stable index. A removal at block `b` consumes the youngest lots first. The part drawn from lots with `b - addBlock < k` is young and priced by sections 8.2 and 8.3; the rest is aged. A lot leaves the ghost book only when its liquidity is removed or it is expired; until then it stays a lot even past `k`, and expiry merges what remains of it into the aged remainder. The pool tracks `youngUntil = max(addBlock + k)`; the ring is active while `block.number < youngUntil`.
+
+**Ghost book.** Young liquidity is also kept in a second tick book: `youngNet[tick]`, the young `liquidityNet` at each tick, and a young pointer `{price, active}` holding the young liquidity active at the last open price. The pointer stores the pool's `slot0` tick and price read at the last open, and every range test and crossing follows v4's own convention for that tick: a range `[l, u)` is active when `l <= tick < u`, and moving from tick `t0` to `t1` crosses each initialized tick `t` with `t0 < t <= t1` upward (adding `youngNet[t]`) or `t1 < t <= t0` downward (subtracting it). An add writes `+x` at its lower tick and `-x` at its upper tick, and adds `x` to `active` when its range contains the pointer's tick. Every removal, young or aged, reverses the ghost amount of each unexpired lot it consumes, and an expiry reverses whatever liquidity its lot still holds (nothing, if it was removed). So the ghost book holds exactly the unexpired lots' liquidity, and because that liquidity is in the pool, the pool's own tick bitmap finds every nonzero `youngNet`.
+
+**Expiry.** Each lot enters a FIFO queue once, at the first add of its position and block. Maturity `addBlock + k` never decreases in add order, so the head is always the next lot to mature. At each open of block `q`, the queue expires up to `EXPIRY_PER_OPEN` lots with `addBlock + k <= q`, removing whatever of them is still young from the ghost book. `expire(poolId, n)` is permissionless and expires up to `n` more. A lagging queue leaves matured liquidity in the ghost book, so it can only overstate `Yhat`. `Yhat` feeds refunds only, never the rate and never the distribution, and a lot's own refund and forfeit use its own `addBlock`, so a backlog changes nothing but the joint shares, and it raises them (section 8.4).
 
 ### 8.2 Forfeit
 
@@ -182,15 +187,36 @@ The entries are found through the entry indexes stored in the ring records, so t
 
 ### 8.3 Refund
 
-For the same young amount `x`, for each side:
+The refund prices the discount young liquidity created, alone and together, measured where that liquidity is at each block's open, so neither splitting a spoof into lots that each look harmless nor placing lots outside the band and letting the price reach them lowers what it pays back (property X-06).
 
-`R_s = sum over ring records q with l.addBlock < q <= b of floor(V_s(q) * (rate_s(P_s(q) - c(x, range, q, s)) - r_s(q)) / PIPS)`
+**Young depth.** At each open of block `q`, the young pointer moves from the last open's `slot0` tick to the current one across the initialized ticks of the pool's own bitmap, applying each tick's `youngNet`: one read per tick that swaps crossed since the last open, crossings the swappers already paid for in the pool. While the expiry queue is empty the pointer jumps to `p_q` and its `slot0` tick with `active = 0`. A `FULL` walk then reads `youngNet` at each of its steps and accumulates `Yhat_s(q)`, the ghost book's depth from `p_q` to `e_s(q)` with v4's amount formulas rounded **down** per step, and stores it in record `q`. The ghost book is a subset of the pool's liquidity and its walk rounds down where the meter rounds up, so `Yhat_s(q) <= D_s(q) <= P_s(q)`. A lot counts in `Yhat_s(q)` exactly when it was added before `q`, has not been removed, and has not been expired.
 
-where `rate_s(.)` is section 5.3 evaluated on the stored priced depth. A ring slot whose stored block is not `q` means no open happened in block `q`, so it contributes nothing. `R_s` is the surcharge that takers did not pay because `x` was in the book. It is capped by the removal's withdrawn amount in side `s`'s currency, taken through `afterRemoveLiquidityReturnDelta`, minted to the hook, and added to `S_s(b)`.
+**Per block.** For a ring record `q`, a side `s` whose depth at `q` was exact, and a young amount `x` on `range`:
 
-### 8.4 Why spoofing never pays
+- `individual_s(q, x) = floor(V_s(q) * (rate_s(max(P_s(q) - c(x, range, q, s), 0)) - r_s(q)) / PIPS)`: the discount `x` alone created, with its contribution `c` at `p_q` rounded down (section 4.4).
+- `J_s(q) = floor(V_s(q) * (rate_s(max(P_s(q) - Yhat_s(q), 0)) - r_s(q)) / PIPS)`: the joint discount of all young liquidity.
+- `share_s(q, x) = ceil(J_s(q) * cup(x, range, q, s) / Yhat_s(q))`, or zero when `Yhat_s(q) = 0`, where `cup` is the section 4.4 closed form rounded **up**.
 
-On Unichain, transactions are ordered by priority fee within each 200 ms flashblock, so a trader can add liquidity at the end of block `N`, swap at the top of block `N + 1` and withdraw. Anchoring the measurement at the first call of the block stops the same-block version; the refund stops the cross-block version. The spoofer saves the discount on its own volume, but refunds the discount on all volume in the blocks it was present, so the net is never positive (property X-02, Appendix B.4). Liquidity that stays `k` blocks never pays a refund or forfeits anything (property X-03).
+In both terms, `rate_s(.)` is the section 5.3 ramp without its final floor, `maxRatePips * num / den` as an exact fraction, and each term is floored once, at the end, with `FullMath.mulDiv`; `r_s(q)` is the rate actually charged. Against the remover, and it keeps `J` linear in `Yhat` past the threshold (section 8.4). A side whose measurement at `q` was declined (section 4.3) contributes nothing to that side's refund for block `q`: its depth is unknown, not zero.
+
+**Total.** For a young amount `x` from lot `l`, for each side:
+
+`R_s = sum over ring records q with l.addBlock < q <= b of max(individual_s(q, x), share_s(q, x))`
+
+where `rate_s(.)` is the unfloored ramp above, evaluated on the stored priced depth. A ring slot whose stored block is not `q` means no open happened in block `q`, so it contributes nothing. Because `cup` rounds up and the ghost walk rounds down, the young lots' `cup` values sum to at least `Yhat_s(q)` while the queue is current, so their shares sum to at least `J_s(q)` however the liquidity is split across lots and owners. The individual term stays as a floor.
+
+**Never a lower bound.** Every record that prices a lot was written at an open where that lot was young, so the ring was active, SPEC 3 step 4 forced a `FULL` walk, and both `P_s(q)` and `Yhat_s(q)` are complete measurements unless that side was declined, in which case it contributes nothing.
+
+**Currency.** A young position out of range withdraws a single token, so a refund capped in one currency could collect nothing. For each side, the lifetime blocks are processed in ascending order, and each block's part is taken in side `s`'s input currency while the removal's withdrawn amount in that currency lasts; both sides take their in-currency parts before any conversion. The remainder of each part is then converted at that block's open price `p_q`, rounding up against the remover with `FullMath.mulDivRoundingUp` at each step (a product with `p_q` can exceed 256 bits):
+
+- token0 to token1: `ceil(ceil(a * p_q / 2^96) * p_q / 2^96)`;
+- token1 to token0: `ceil(ceil(a * 2^96 / p_q) * 2^96 / p_q)`;
+
+and taken in the other currency while the withdrawn amount left there lasts. The bid remainder draws only on token1 and the ask remainder only on token0, so the two conversions never compete and their order does not matter. Whatever remains is waived, so the refund never exceeds the withdrawal's total value and a removal never reverts (property X-05). Refunds are taken through `afterRemoveLiquidityReturnDelta`, minted to the hook, and each part is added to the open surcharge pot `S(b)` of the currency it was taken in (`S_bid` for token0, `S_ask` for token1).
+
+### 8.4 Why spoofing never profits
+
+On Unichain, transactions are ordered by priority fee within each 200 ms flashblock, so a trader can add liquidity at the end of block `N`, swap at the top of block `N + 1` and withdraw. Anchoring the measurement at the first call of the block stops the same-block version; the refund stops the cross-block version. The spoofer saves the discount on its own volume, but refunds the discount on all volume in the blocks it was present, and the joint term, measured on the ghost book at each open, charges young liquidity at least the discount all of it created together, however it is split and wherever it was added. Honest young liquidity in the book does not dilute this: with the unfloored ramp and `Yhat <= P`, `J_s(q)` before its final floor is zero until `Yhat` crosses the threshold shortfall and linear after it, so `J / Yhat` never falls as `Yhat` grows, and a spoofer's share per unit of depth is at least what it would pay alone in the joint term. For the same reason an expiry backlog, which overstates `Yhat`, raises shares rather than lowering them. So the spoofer's net is at most zero before gas up to rounding dust of one token unit per surcharged swap it makes (fees round up per swap) and one per block (each refund term is floored once), each far below one swap's gas; it also forfeits whatever it earned while young; and a sole taker's refund equals its saving within that dust (properties X-02 and X-06, Appendix B.4 and B.6). Liquidity that stays `k` blocks never pays a refund or forfeits anything (property X-03).
 
 ### 8.5 Aged removals
 
@@ -260,7 +286,11 @@ Errors are custom and named for the broken rule: `NotRegistered`, `DirectInitial
 | Earnings, forfeits | down | Same formula on both sides of the ledger, so forfeits equal earnings exactly. |
 | Rate `r` | down | Favors takers by under one pip. |
 | Fee | up | Favors the liquidity being paid; dust swaps are waived instead. |
-| Refund | down | Favors the remover by under one unit per block. |
+| Refund, individual term and joint discount `J` | down, once, on the unfloored ramp | Favors the remover by under one unit per block; the unfloored ramp keeps `J / Yhat` monotone (8.4). |
+| Young depth `Yhat` (ghost walk) | down, per step | With `cup` rounded up, the shares of any split sum to at least `J` (X-06). |
+| Contribution for the joint share, `cup` | up, once | Same reason; against the remover. |
+| Refund, joint share | up | Shares of any split sum to at least `J`, so splitting never lowers the refund (X-06). |
+| Refund conversion | up, at each of its two steps | Against the remover, who chose to withdraw in the other currency. |
 | Decay of `W` | down | Releases withheld credit slightly early. |
 | Step bound (`stepBound`) | down, on the sqrt and on the tick | Both can only widen the spanned ticks `R`, so the bound errs high and a registered walk always completes (M-03). |
 
@@ -268,7 +298,7 @@ Bunni v2 lost about $8.4M in September 2025 to rounding directions that were saf
 
 ## 14. Known limitations
 
-1. `W` is a scalar measured at the withdrawal's open price and does not follow the price. For roughly `H` blocks after a large aged withdrawal, a swap-caused shortfall up to the decayed `W` is not priced. A ghost book that follows the price would remove this at the cost of walking it every open.
+1. `W` is a scalar measured at the withdrawal's open price and does not follow the price. For about `H` blocks after a large aged withdrawal, one minute at the default `H = 60`, a swap-caused shortfall up to the decayed `W` is not priced. `W` only has to stop an instant leave-and-surcharge trick; a real departure is priced within a minute, because gaming it requires LPs to stay out and forgo fees, which is genuine scarcity. A ghost book that follows the price would remove the window at the cost of walking it every open.
 2. After `W` decays, aged LPs who left together can raise the rate. This is scarcity pricing, capped by `maxRatePips` and by routing.
 3. On pools with competing venues, aggregators route thin-side flow elsewhere while the surcharge is on. There the surcharge mostly protects the remaining depth rather than collecting revenue. Revenue is a primary-venue story: issuer-curated pools where the token trades mainly here.
 4. The rate is fixed per block; depth changes within a block are ignored by design.
@@ -298,7 +328,7 @@ Liveness rule: pointer moves are paged through a permissionless `advance(poolId,
 
 ## Appendix B: Worked numbers
 
-Output of `python3 -I reference/spec_examples.py` (target 100,000, threshold 25%, maximum rate 1.00%, `H = 300`).
+Output of `python3 -I reference/spec_examples.py` (target 100,000, threshold 25%, maximum rate 1.00%, `H = 60`).
 
 | Case | Inputs | Result |
 |---|---|---|
@@ -308,4 +338,6 @@ Output of `python3 -I reference/spec_examples.py` (target 100,000, threshold 25%
 | B.2 Dust | gross 1 at 10,000 pips | fee waived |
 | B.3 Distribution | surcharge 20, depth 60,000, contributions 40,000 and 20,000 | 13 and 6, dust 1 |
 | B.4 Spoof | depth 60,000, spoof adds 30,000, volume 40,000 spoofer plus 10,000 others | rate 0 with spoof, 2,000 without; saved 80, refund 100, net -20 |
-| B.5 Withheld | aged withdrawal of 30,000 from 90,000 | rate 0 at +0, +150 and +300 blocks; 1,000 pips at +600; 1,500 at +900 |
+| B.5 Withheld | aged withdrawal of 30,000 from 90,000 | rate 0 at +0, +30 and +60 blocks; 1,000 pips at +120; 1,500 at +180 |
+| B.6 Coalition | depth 60,000, two young lots of 15,000 each (contributions and `Yhat` at the block's open), volume 40,000 spoofer plus 10,000 others | J 100; each lot individual 0, share 50; total refund 100 >= J; spoofer net -20. Three lots of 10,000: share 34 each, total 102 >= J, net -22 |
+| B.7 Refund currency | bid refund 100 token0; withdrawal 0 token0 and 5,000 token1; `p_q = 1.1 * 2^96` | taken 0 token0 and 121 token1, added to `S_ask`; waived 0 |

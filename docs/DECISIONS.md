@@ -25,8 +25,8 @@ Each record is short and final. To revisit one, add a new record that supersedes
 ## ADR-004: Priced depth is measured depth plus decaying withheld depth
 
 **Context.** If withdrawals could switch the surcharge on, LPs could manufacture scarcity and be paid for it.
-**Decision.** Aged withdrawals credit their band contribution back as `W`, which decays exponentially with a half-life of `H = 300` blocks (Solady `expWad`, stored as `(W0, b0)` and written only on withdrawals). Young withdrawals are priced by ADR-009 instead.
-**Consequences.** Withdrawal neutrality holds at the withdrawal price. Known limitation: `W` does not follow the price (SPEC 14.1).
+**Decision.** Aged withdrawals credit their band contribution back as `W`, which decays exponentially with a half-life of `H = 60` blocks, about one minute on Unichain (Solady `expWad`, stored as `(W0, b0)` and written only on withdrawals). Young withdrawals are priced by ADR-009 instead.
+**Consequences.** Withdrawal neutrality holds at the withdrawal price. `W` only has to stop an instant leave-and-surcharge trick; a real departure should be priced within a minute, because gaming it requires LPs to stay out and forgo fees, which is genuine scarcity. Hence 60 blocks, not 300. Known limitation: `W` does not follow the price (SPEC 14.1).
 
 ## ADR-005: A directional linear ramp
 
@@ -55,8 +55,8 @@ Each record is short and final. To revisit one, add a new record that supersedes
 ## ADR-009: Young exits refund the discount they created and forfeit what they earned
 
 **Context.** Unichain orders by priority fee within 200 ms flashblocks, so liquidity can sit across one block boundary with under a second of exposure, suppress the next block's rate, and leave.
-**Decision.** A removal drawn from lots younger than `k = 32` blocks forfeits those lots' earnings and refunds `volume x (rate without its depth - rate with it)` for every block it was present, both taken from the withdrawal and redistributed.
-**Consequences.** The refund covers every taker's discount, so spoofing is never profitable (X-02). Honest liquidity that stays 32 blocks pays nothing. The design prices an effect and never classifies an actor, like HYDRA's counterfactual.
+**Decision.** A removal drawn from lots younger than `k = 128` blocks (about two minutes) forfeits those lots' earnings and refunds `volume x (rate without its depth - rate with it)` for every block it was present, both taken from the withdrawal and redistributed.
+**Consequences.** The refund covers every taker's discount, so spoofing never profits (X-02); ADR-015 extends this to split spoofs. Honest liquidity that stays 128 blocks pays nothing. A young removal reads up to `k` ring records, which is why its gas is published as its own row (ARCHITECTURE 5). The design prices an effect and never classifies an actor, like HYDRA's counterfactual.
 
 ## ADR-010: Receipts are cumulative, settled and composable
 
@@ -96,3 +96,9 @@ One copy of v4-core: uniswap-hooks v1.1.1 vendors v4-core at `d153b04`, which is
 
 **Decision.** Chain id 1301, the official PoolManager, demo swaps through `PoolSwapTest` and positions through the PositionManager. Every demo step's transaction hash goes in the README.
 **Consequences.** The demo is verifiable by anyone with an explorer.
+
+## ADR-015: Young exits refund at least their share of the joint discount
+
+**Context.** A per-lot counterfactual can be split. Two young lots of 15,000 lift depth from 60,000 to 90,000; removing either alone leaves 75,000, exactly at the threshold, so each per-lot refund is zero while takers saved 100 (Appendix B.6). The same split works across owners.
+**Decision.** The hook keeps a ghost book of young liquidity (`youngNet` per tick, a young pointer at the last open price, and a FIFO expiry queue), and every open with young lots walks it alongside the pool, so `Yhat_s(q)` is young liquidity's band depth where it is at `q`, not where it was added. A young amount pays, per block, the larger of its individual discount and `ceil(J * cup_x(q) / Yhat)`, its share of the joint discount `J` (SPEC 8.3). The ghost walk rounds down and `cup` rounds up, so any split pays at least `J`. Refunds are taken in the side's currency first and the remainder in the other token at each block's open price, so an out-of-range position cannot dodge them. An add-time measurement was rejected: lots placed one tick outside the band and moved in by a tiny swap would escape it.
+**Consequences.** Spoofing never profits, split or not (X-02, X-06): the net is at most zero before gas up to one token unit of rounding per swap and per block, far below one swap's gas, and the spoofer also forfeits its earnings. Honest young LPs who leave inside `k` pay their share of a joint discount they helped create; liquidity that stays `k` blocks still pays nothing (X-03). The open costs one extra read per walk step and per young-pointer crossing while young lots exist, and up to `EXPIRY_PER_OPEN` expiries; a lagging expiry queue only overstates `Yhat`, which raises joint shares (overcharging honest young exits until someone calls `expire`) and never touches the rate or the distribution.

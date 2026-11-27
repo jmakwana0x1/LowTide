@@ -57,11 +57,13 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 
 | ID | Property | Engines | Test | Phase |
 |---|---|---|---|---|
-| X-01 | A young exit's refund equals the reference sum of `V * (rate(P - c) - r)` over its lifetime, capped by the withdrawn amount, and is never negative. | U, F, X, H | `test_X01_refundMatchesReference`, `check_X01_refundNonNegative` | 5 |
-| X-02 | For any sequence, a spoofer's surcharge saved never exceeds its refund plus forfeit. | I, C | `invariant_X02_spoofNeverProfits` | 5 |
+| X-01 | A young exit's refund owed equals the reference sum over its lifetime blocks of `max(individual, share)` (SPEC 8.3), is never negative, and is taken in the side's currency first, then converted at each block's open price, within the withdrawal in both currencies. | U, F, X, H | `test_X01_refundMatchesReference`, `check_X01_refundNonNegative` | 5 |
+| X-02 | For any sequence, a spoofer's surcharge saved never exceeds its refund plus forfeit plus rounding dust of one unit per surcharged swap it made and one per block it was present (SPEC 8.4), including a spoofer whose liquidity is split across any number of lots and owners alongside honest young liquidity. | I, C | `invariant_X02_spoofNeverProfits` | 5 |
 | X-03 | Removing liquidity older than `k` blocks never pays a refund or a forfeit. | I, C | `invariant_X03_agedExitsFree` | 5 |
 | X-04 | A forfeit equals exactly what the young amount earned; `owed` never goes negative; lots match youngest first however a removal is split. | F, I | `testFuzz_X04_forfeitExact`, `invariant_X04_owedNonNegative` | 5 |
-| X-05 | A refund never exceeds the withdrawn amount in its currency, and never makes a removal revert. | F, I | `testFuzz_X05_refundNeverReverts` | 5 |
+| X-05 | Each part of a refund taken in a currency never exceeds the removal's withdrawn amount in that currency, net of other parts taken there; the uncollectable remainder is waived; a refund never makes a removal revert. | F, I | `testFuzz_X05_refundNeverReverts` | 5 |
+| X-06 | While the expiry queue is current, for every block `q` and side `s`, the joint shares of all young lots present at `q`'s open sum to at least `J_s(q)`, however the liquidity is split across lots and owners and wherever it was added; each lot's refund for a block is at least its share. | H, I, C, U | `check_X06_sharesSumAtLeastJ`, `invariant_X06_splitNeverBeatsJoint`, `test_X06_movedInLotsPayJoint` | 5 |
+| X-07 | `Yhat_s(q)` equals the reference ghost walk (v4 amounts rounded down per step) over the unexpired lots exactly, and lies in `[exact - steps, exact]`, where `exact` is the young lots' exact band depth at `q` and `steps` the walk's step count; with a lagging queue it is at least its current-queue value; one open expires at most `EXPIRY_PER_OPEN` lots; a crossing at an exact tick price follows v4's tick convention. | I, X, U | `invariant_X07_ghostMatchesLots`, `diff_X07_yhatMatchesReference`, `test_X07_backlogOverstatesYhat`, `test_X07_pointerAtTickBoundary` | 5 |
 
 ## E: receipts (SPEC 9, 10)
 
@@ -86,7 +88,7 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 
 | ID | Property | Engines | Test | Phase |
 |---|---|---|---|---|
-| G-01 | Every gas path has a snapshot, the walk never exceeds `2 * MAX_WALK_STEPS` steps, and `forge snapshot --check` passes. | G | `test/gas/*.t.sol` | 2 onward |
+| G-01 | Every gas path has a snapshot, the walk never exceeds `2 * MAX_WALK_STEPS` steps, young-pointer crossings are published as their own row, and `forge snapshot --check` passes. | G | `test/gas/*.t.sol` | 2 onward |
 | G-02 | The mutation score on `src/` meets the target in `docs/TESTING.md`, and every survivor is triaged in `docs/MUTATION.md`. | M | `make mutate` | 6 |
 
 ## Property to threat map
@@ -112,3 +114,6 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 | T-17, T-18 foreign pools, callback spoofing | S-02, S-05 |
 | T-19 identity through `hookData` | S-03 |
 | T-21 block-number assumptions | R-07 |
+| T-23 single-token withdrawal dodges the refund | X-01, X-05 |
+| T-24 split spoof | X-06, X-02, X-07 |
+| T-25 expiry backlog | X-07 |

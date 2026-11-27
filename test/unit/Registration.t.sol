@@ -161,7 +161,7 @@ contract RegistrationTest is LowtideFixture {
         _expectOutOfBounds(cfg, ConfigField.MIN_STAY_BLOCKS);
     }
 
-    /// @notice Property S-02: `minStayBlocks` above 64 is rejected.
+    /// @notice Property S-02: `minStayBlocks` above 256 is rejected.
     function test_S02_createPoolRejectsMinStayAboveMax() public {
         PoolConfig memory cfg = _defaultConfig();
         cfg.minStayBlocks = MAX_MIN_STAY_BLOCKS + 1;

@@ -54,9 +54,9 @@ abstract contract LowtideFixture is Test {
     /// @notice SPEC 2.1 default maximum rate, in pips.
     uint24 internal constant DEFAULT_MAX_RATE_PIPS = 10_000;
     /// @notice SPEC 2.1 default half-life of withheld depth, in blocks.
-    uint32 internal constant DEFAULT_HALF_LIFE_BLOCKS = 300;
+    uint32 internal constant DEFAULT_HALF_LIFE_BLOCKS = 60;
     /// @notice SPEC 2.1 default minimum stay, in blocks.
-    uint16 internal constant DEFAULT_MIN_STAY_BLOCKS = 32;
+    uint16 internal constant DEFAULT_MIN_STAY_BLOCKS = 128;
     /// @notice Depth target per side for the default pool, in token units (Appendix B uses 100,000).
     uint128 internal constant DEFAULT_TARGET = 100_000e18;
 

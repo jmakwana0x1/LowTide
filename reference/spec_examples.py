@@ -6,6 +6,8 @@ spec, change it here first and paste the new output into Appendix B.
 """
 
 from decimal import ROUND_FLOOR, Decimal, getcontext
+from fractions import Fraction
+from math import floor
 
 PIPS = 1_000_000
 BPS = 10_000
@@ -35,6 +37,46 @@ def fee_exact_out(net_in: int, r: int) -> int:
     return -(-net_in * r // PIPS)
 
 
+def rate_exact(priced: int, target: int, threshold_bps: int, max_rate_pips: int) -> Fraction:
+    """SPEC 8.3: the SPEC 5.3 ramp without its final floor, as an exact fraction of pips."""
+    den = target * (BPS - threshold_bps)
+    num = den - priced * BPS
+    return Fraction(0) if num <= 0 else Fraction(max_rate_pips * num, den)
+
+
+def individual_refund(volume: int, priced: int, c_x: int, r: int, target: int, s0: int, rmax: int) -> int:
+    """SPEC 8.3, per-lot term for one block: floor(V * (rate(P - c) - r) / 1e6), unfloored ramp, one floor."""
+    return floor(volume * (rate_exact(max(priced - c_x, 0), target, s0, rmax) - r) / PIPS)
+
+
+def joint_discount(volume: int, priced: int, y_hat: int, r: int, target: int, s0: int, rmax: int) -> int:
+    """SPEC 8.3, joint discount J: floor(V * (rate(max(P - Yhat, 0)) - r) / 1e6), unfloored ramp, one floor."""
+    return floor(volume * (rate_exact(max(priced - y_hat, 0), target, s0, rmax) - r) / PIPS)
+
+
+def share_up(joint: int, c_up_x: int, y_hat: int) -> int:
+    """SPEC 8.3, a lot's share of J: ceil(J * cup / Yhat), against the remover (SPEC 13, "Refund, joint share").
+
+    cup is the lot's contribution at the block's open rounded up; Yhat is the ghost walk rounded down per step.
+    """
+    if y_hat == 0:
+        return 0
+    return -(-joint * c_up_x // y_hat)
+
+
+def convert_up(amount: int, sqrt_price_x96: int, zero_to_one: bool) -> int:
+    """SPEC 8.3, refund conversion at a block's open price, rounded up twice against the remover.
+
+    token0 -> token1: ceil(ceil(a * p / 2^96) * p / 2^96). token1 -> token0: ceil(ceil(a * 2^96 / p) * 2^96 / p).
+    """
+    q96 = 1 << 96
+    if zero_to_one:
+        t = -(-amount * sqrt_price_x96 // q96)
+        return -(-t * sqrt_price_x96 // q96)
+    t = -(-amount * q96 // sqrt_price_x96)
+    return -(-t * q96 // sqrt_price_x96)
+
+
 def decay(w0: int, delta_blocks: int, half_life: int) -> int:
     """SPEC 5.2. Exponential half-life, W0 * 2^(-d/H), rounded down.
 
@@ -47,7 +89,7 @@ def decay(w0: int, delta_blocks: int, half_life: int) -> int:
 
 
 def main() -> None:
-    target, s0, rmax, H = 100_000, 2_500, 10_000, 300
+    target, s0, rmax, H = 100_000, 2_500, 10_000, 60
 
     print("== B.1 Rate curve (target 100,000; threshold 25%; max 1.00%)")
     for priced in (100_000, 80_000, 75_000, 67_500, 60_000, 30_000, 0):
@@ -79,11 +121,36 @@ def main() -> None:
     print(f"rate with spoof {r_with} pips, without {r_without} pips")
     print(f"spoofer saved {saved}, refund charged {refund}, net to spoofer {saved - refund}")
 
-    print("\n== B.5 Withheld depth after an aged withdrawal of 30,000 (H = 300 blocks)")
-    for blocks in (0, 150, 300, 600, 900):
+    print("\n== B.5 Withheld depth after an aged withdrawal of 30,000 (H = 60 blocks)")
+    for blocks in (0, 30, 60, 120, 180):
         w_left = decay(30_000, blocks, H)
         priced = 60_000 + w_left
         print(f"+{blocks:>3} blocks: W {w_left:>6,} priced {priced:>6,} rate {rate_pips(priced, target, s0, rmax):>5,} pips")
+
+    print("\n== B.6 Coalition spoof: young lots that each look harmless alone (measured at the block's open)")
+    volume, r_q = v_spoofer + v_others, r_with
+    for lots in (2, 3):
+        c_lot = c_spoof // lots
+        y_hat = c_lot * lots
+        joint = joint_discount(volume, d_before + y_hat, y_hat, r_q, target, s0, rmax)
+        ind = individual_refund(volume, d_before + y_hat, c_lot, r_q, target, s0, rmax)
+        share = share_up(joint, c_lot, y_hat)
+        per_lot = max(ind, share)
+        total = per_lot * lots
+        print(
+            f"{lots} lots of {c_lot:,}: J {joint}, per lot individual {ind} share {share} -> pays {per_lot}; "
+            f"total {total} (>= J: {total >= joint}); spoofer net {saved - total}"
+        )
+
+    print("\n== B.7 Refund currency: a bid refund against a token1-only withdrawal")
+    sqrt_p = (1 << 96) * 11 // 10  # price 1.21 token1 per token0
+    refund0, withdrawn0, withdrawn1 = 100, 0, 5_000
+    taken0 = min(refund0, withdrawn0)
+    converted1 = min(convert_up(refund0 - taken0, sqrt_p, True), withdrawn1)
+    print(f"refund {refund0} token0, withdrawn {withdrawn0} token0 and {withdrawn1:,} token1, sqrtPriceX96 = 1.1 * 2^96")
+    owed1 = convert_up(refund0 - taken0, sqrt_p, True)
+    waived1 = owed1 - converted1
+    print(f"taken {taken0} token0 and {converted1} token1 (to S_ask); waived {waived1} token1")
 
 
 if __name__ == "__main__":
