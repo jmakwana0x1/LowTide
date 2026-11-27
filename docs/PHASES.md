@@ -31,6 +31,8 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 
 ## P0: Scaffold (Fri 27 Nov, evening)
 
+**Status:** done (92fcd06)
+
 **Goal.** A compiling, permission-correct, registered-pool skeleton with CI green.
 **Spec.** 2.3, 11, 12.
 **Deliverables.**
