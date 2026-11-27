@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.0.1, 2026-11-27. Status: normative.
+Version 1.0.2, 2026-11-27. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -262,6 +262,7 @@ Errors are custom and named for the broken rule: `NotRegistered`, `DirectInitial
 | Fee | up | Favors the liquidity being paid; dust swaps are waived instead. |
 | Refund | down | Favors the remover by under one unit per block. |
 | Decay of `W` | down | Releases withheld credit slightly early. |
+| Step bound (`stepBound`) | down, on the sqrt and on the tick | Both can only widen the spanned ticks `R`, so the bound errs high and a registered walk always completes (M-03). |
 
 Bunni v2 lost about $8.4M in September 2025 to rounding directions that were safe in isolation and unsafe in combination. The combined property is D-01, checked by every invariant engine.
 
@@ -275,6 +276,7 @@ Bunni v2 lost about $8.4M in September 2025 to rounding directions that were saf
 6. A hook is part of the `PoolKey`, so existing pools cannot adopt LOWTIDE. New pools, launches and issuer-curated pools can.
 7. Fee-on-transfer and rebasing tokens are unsupported.
 8. Settlement costs one entry read per surcharged block since the position last settled, paged. Appendix A removes that cost.
+9. `createPool` is permissionless and a `PoolKey` initializes once, so the first caller fixes a key's config and starting price. A squatter can bind the canonical pair, fee and spacing to a config within the SPEC 2.1 bounds that the intended curator would not choose. The bounds cap the damage at `maxRatePips` of 5%. Integrators and LPs read `configOf(poolId)` before routing or providing liquidity, and a curator can register the same pair under another fee or spacing.
 
 ## 15. Amending this spec
 

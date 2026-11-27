@@ -46,6 +46,7 @@ Every row names the property that tests it. A threat without a property is an op
 | T-19 | **Identity through `hookData`.** A caller asserts a beneficiary. | Identity comes only from `sender`, `salt` and `ownerOf`; `hookData` is ignored. | S-03 | None. |
 | T-20 | **Non-standard tokens.** Fee-on-transfer or rebasing tokens break balance assumptions. | Unsupported and documented (SPEC 14.7). | none | Curators must not register such pools. |
 | T-21 | **Block-number assumptions on an L2.** OpenZeppelin's audit warned that block-number logic can over-constrain hooks on chains with unusual block semantics. | LOWTIDE uses `block.number` only as an open key and an age clock; ages are in L2 blocks and the defaults are set for Unichain's 1-second blocks. | R-07 | Parameters must be retuned for chains with different block times. |
+| T-22 | **Key squatting.** Someone calls `createPool` first for the canonical pair, fee and spacing, with an in-bounds config or an off-market starting price the intended curator would not choose. | Every config is within SPEC 2.1 bounds and readable through `configOf`; the curator can register the pair under another fee or spacing. Accepted (SPEC 14.9). | none | Integrators and LPs must check `configOf(poolId)` before routing or providing liquidity. |
 
 ## 5. What a reviewer should try first
 
