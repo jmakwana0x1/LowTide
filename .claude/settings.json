@@ -1,0 +1,82 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(forge build *)",
+      "Bash(forge test *)",
+      "Bash(forge fmt *)",
+      "Bash(forge snapshot *)",
+      "Bash(forge coverage *)",
+      "Bash(forge config *)",
+      "Bash(forge inspect *)",
+      "Bash(forge script *)",
+      "Bash(halmos *)",
+      "Bash(echidna *)",
+      "Bash(medusa *)",
+      "Bash(slither *)",
+      "Bash(aderyn *)",
+      "Bash(python3 -I *)",
+      "Bash(make build)",
+      "Bash(make fmt)",
+      "Bash(make test)",
+      "Bash(make test-fast)",
+      "Bash(make gate)",
+      "Bash(make ci)",
+      "Bash(make invariant)",
+      "Bash(make diff)",
+      "Bash(make halmos)",
+      "Bash(make echidna)",
+      "Bash(make medusa)",
+      "Bash(make fuzz-all)",
+      "Bash(make mutate)",
+      "Bash(make coverage)",
+      "Bash(make gas)",
+      "Bash(make gas-check)",
+      "Bash(make static)",
+      "Bash(make report)",
+      "Bash(make backtest)",
+      "Bash(cast call *)",
+      "Bash(cast code *)",
+      "Bash(cast keccak *)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git add *)",
+      "Bash(git commit *)"
+    ],
+    "deny": [
+      "Bash(* --broadcast *)",
+      "Bash(* --broadcast)",
+      "Bash(make deploy-sepolia *)",
+      "Bash(make deploy-sepolia)",
+      "Bash(make demo-sepolia *)",
+      "Bash(make demo-sepolia)",
+      "Bash(cast send *)",
+      "Bash(cast wallet *)",
+      "Bash(git push *)",
+      "Bash(rm -rf *)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Edit(./lib/**)",
+      "Edit(./.env)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fmt-sol.sh" },
+          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/no-dashes.sh" }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/gate.sh", "timeout": 600 }
+        ]
+      }
+    ]
+  }
+}

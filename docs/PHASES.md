@@ -1,0 +1,160 @@
+# Build Phases
+
+Hookathon window: Monday 16 November to Thursday 3 December 2026. Internal cutoff: **Wednesday 2 December, 23:59 IST**. Thursday is buffer and submission only.
+
+Each phase has one card. A phase is done when its gate passes and its commit lands, not when its code exists. Phases run in order on Lane A; other lanes start when their inputs exist, so several agents can work at once.
+
+## Lanes
+
+| Lane | Owns | Starts when |
+|---|---|---|
+| A, core | `src/` | P0 |
+| B, harness | `test/invariant/`, `test/recon/`, `test/symbolic/`, `test/utils/` | P0 (fixture), then one phase behind A |
+| C, reference | `reference/` and `test/diff/` | P1 |
+| D, ship | `script/`, the dashboard, deployments | P5 exit |
+| E, story | `README.md`, `private/PRESENTATION.md`, slides, video | P2 exit for drafts; P8 for the final |
+| S1, stretch | Appendix A accelerator | P4 exit, separate branch |
+
+Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the spec changed stops and amends it (SPEC 15) before writing code against the change.
+
+## Protocol for every phase
+
+1. `/phase N` loads this card and the spec sections it cites.
+2. Plan mode: list the files to create or change and the property tests to write, by ID.
+3. Write the property tests first, and watch them fail for the right reason.
+4. Implement until they pass. Never weaken a test to make it pass.
+5. `/verify` runs the gate. Fix until green.
+6. Ask the `spec-guardian` subagent to review the diff against the spec. Resolve every finding.
+7. Commit with the message given on the card. One phase, one commit, plus fix-ups.
+
+---
+
+## P0: Scaffold (Fri 27 Nov, evening)
+
+**Goal.** A compiling, permission-correct, registered-pool skeleton with CI green.
+**Spec.** 2.3, 11, 12.
+**Deliverables.**
+- Repo from `Uniswap/v4-template` at a pinned commit; dependencies installed and pinned in `foundry.lock`: v4-core, v4-periphery, OpenZeppelin uniswap-hooks v1.1.1, solady, forge-std, halmos-cheatcodes, chimera.
+- `foundry.toml`, `remappings.txt` and `Makefile` from this kit, each key confirmed with `forge config`.
+- `src/LowtideHook.sol`: `BaseHook` subclass, `getHookPermissions` per SPEC 11, `createPool`, `beforeInitialize` binding, empty callback bodies returning neutral values.
+- `src/types/LowtideTypes.sol`, `src/interfaces/ILowtide.sol` with events and errors from SPEC 12.
+- `test/utils/LowtideFixture.sol`: PoolManager, PositionManager, tokens, hook deployed at a mined address.
+- `.github/workflows/ci.yml` running.
+**Properties.** S-01, S-02.
+**Gate.** `make gate`, CI `fast` job green.
+**Commit.** `p0: scaffold, permissions and pool binding`.
+
+## P1: The meter (Sat 28 Nov, morning)
+
+**Goal.** Exact band depth, proven equal to the pool and to an independent reference.
+**Spec.** 4.
+**Deliverables.**
+- `src/libraries/BandMeter.sol`: KEEL `DepthLib.walk` and `contributionAt` ported, StateLibrary reads.
+- `src/libraries/BandEdges.sol`: `_bandEdges`, `stepBound` (ported unchanged), constants.
+- `reference/depth_reference.py`, `reference/ffi_walk.py`, `reference/ffi_contribution.py` ported from KEEL.
+- `test/diff/`, `test/symbolic/BandSymbolic.t.sol`, `test/utils/Books.sol`.
+**Properties.** M-01 to M-06, S-04 for the meter and closed-form sites.
+**Gate.** `make gate && make diff && make halmos`.
+**Commit.** `p1: band meter, closed form, differential and symbolic proofs`.
+
+## P2: The open and pricing (Sat 28 Nov, afternoon)
+
+**Goal.** One measurement per block at the first call of any kind, priced deterministically.
+**Spec.** 3, 5.
+**Deliverables.**
+- `_openBlock` in `LowtideHook`, wired into `beforeAddLiquidity`, `beforeRemoveLiquidity`, `beforeSwap`.
+- `src/libraries/RateCurve.sol` (rate only in this phase), `src/libraries/Withheld.sol`.
+- Ring records and `youngUntil` plumbing (written, not yet consumed).
+- `test/gas/OpenGas.t.sol`: first call on a healthy pool, first call on a short pool, later swap in the same block.
+- Unit test reproducing Appendix B.1 and B.5 exactly.
+**Properties.** M-07, R-01 to R-07, G-01 for these paths.
+**Gate.** `make gate && make halmos && make gas`.
+**Commit.** `p2: block open, withheld depth and rate curve`.
+
+## P3: Collection (Sun 29 Nov)
+
+**Goal.** The surcharge is charged exactly, only on the short side, and custodied as ERC-6909 claims.
+**Spec.** 6.
+**Deliverables.**
+- Exact-input fee through `BeforeSwapDelta`, exact-output fee through the `afterSwap` return delta, `poolManager.mint` settlement, `S` and `V` bookkeeping, dust waiver.
+- `test/invariant/LowtideHandler.sol` first version: traders, clock, LPs without exits; revert classifier.
+- Unit test reproducing Appendix B.2 exactly.
+**Properties.** C-01 to C-05.
+**Gate.** `make gate && make invariant && make gas`.
+**Commit.** `p3: directional surcharge through return deltas`.
+
+## P4: Distribution (Mon 30 Nov)
+
+**Goal.** Each block's surcharge reaches exactly the liquidity present at its open, pro rata to contribution, and can be claimed by the owner only.
+**Spec.** 7.
+**Deliverables.**
+- Block close and `src/libraries/EntryLog.sol`; `src/libraries/PositionLedger.sol` with segments and paged `settle`; `claim` through `SafeCallback` unlock, burn and take.
+- `test/utils/ReferenceLedger.sol` oracle; `reference/lowtide_reference.py` and `test/diff/Ledger.diff.t.sol`.
+- Handler gains `agedLP`, `jit`, `settler`; `afterInvariant` checks D-01, D-02, D-05.
+- Unit test reproducing Appendix B.3 exactly.
+**Properties.** D-01 to D-07, S-03, S-05.
+**Gate.** `make gate && FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**' && make diff`.
+**Commit.** `p4: entry list, paged settlement and claims`.
+
+## P5: Exit pricing and receipts (Tue 1 Dec, morning)
+
+**Goal.** Young exits pay exactly the discount they created and forfeit what they earned; receipts record it all.
+**Spec.** 8, 9, 10.
+**Deliverables.**
+- Lots, forfeits, refunds through `afterRemoveLiquidityReturnDelta`, `W` accrual for aged removals: `src/libraries/ExitPricing.sol` and the `PositionLedger` extension.
+- `src/libraries/Receipts.sol`, `receiptOf`, `pendingReceipt`, `src/interfaces/IDepthReceipt.sol`.
+- `src/periphery/ReceiptGatedIncentives.sol`.
+- Handler gains `youngLP`, `spoofer`, `withdrawer`; `ghost_spoofSaved`.
+- Unit test reproducing Appendix B.4 exactly.
+**Properties.** X-01 to X-05, E-01 to E-04.
+**Gate.** `make gate && FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**' && make diff && make halmos`.
+**Commit.** `p5: counterfactual exit pricing, receipts and gated incentives`.
+
+## P6: Hardening (Tue 1 Dec, afternoon; parallel with P7)
+
+**Goal.** The same properties hold under every engine, the tests kill mutants, and a reviewer finds nothing new.
+**Deliverables.**
+- `test/recon/`: Chimera `Setup`, `BeforeAfter`, `Properties`, `TargetFunctions`, `CryticTester`, `CryticToFoundry`, reusing the Foundry handler logic; `echidna.yaml`; `medusa.json` from `medusa init`.
+- `test/symbolic/LedgerModel.t.sol`: Halmos `invariant_` on the real ledger library with a symbolic entry feed.
+- `make mutate` at or above 85% killed, with `docs/MUTATION.md` triaging every survivor.
+- `docs/STATIC_ANALYSIS.md` triaging Slither and Aderyn.
+- `v4-security-reviewer` subagent run against `docs/THREAT_MODEL.md`; every finding fixed or recorded.
+**Properties.** G-02; every C, D, X, E invariant also green on Echidna and Medusa.
+**Gate.** `make fuzz-all && make halmos && make mutate && make static`.
+**Commit.** `p6: multi-engine properties, mutation and static triage`.
+
+## P7: Deployment, demo and backtest (Tue 1 Dec, afternoon to night; parallel with P6)
+
+**Goal.** Everything a judge needs to verify is on chain, scripted, and linked.
+**Deliverables.**
+- `script/Deploy.s.sol`: mine flags with `HookMiner`, deploy through the CREATE2 deployer with salt and initcode, never `new Hook{salt}`; assert the deployed address equals the mined one; skip mined addresses starting `0x91`.
+- `script/CreatePool.s.sol` and `script/Demo.s.sol`: the six demo steps of `private/PRESENTATION.md`, each printing its transaction hash; contracts verified on the explorer.
+- `test/fork/UnichainSepolia.t.sol` green against the live deployment.
+- Dashboard: one static page that draws the depth bar (the central visual) from live Unichain Sepolia state.
+- `reference/backtest/`: corpus replay reporting, per pool, shortfall frequency at plus or minus 2%, surcharge collected under two routing bounds, and the share paid to block-open liquidity.
+**Human steps.** Jay runs `make deploy-sepolia` and `make demo-sepolia`; Claude Code is denied `--broadcast`.
+**Gate.** Fork test green; every demo hash resolves on `sepolia.uniscan.xyz`; backtest table regenerates.
+**Commit.** `p7: unichain sepolia deployment, scripted demo, dashboard and backtest`.
+
+## P8: Presentation (Wed 2 Dec)
+
+**Goal.** The README is an evidence ledger, the pitch is in Jay's voice, and an auditor finds no unsupported claim.
+**Deliverables.**
+- `reference/tools/make_report.py` and `make report`: `docs/summary.json` and every README report table.
+- `README.md` filled from its skeleton: Claims Ledger and Evidence Index with commit-pinned permalinks, deployments, gas, tests per engine, prior art, limitations.
+- `AGENTS.md`, `llms.txt` final; `docs/img/depth-bar.png` exported from the dashboard, with its prose description in the README.
+- Slides (8) and the video: a 4:00 master and a 3:00 cut from the same recording, in Jay's own voice.
+- `/judge` run: the `readme-auditor` subagent returns zero claim mismatches.
+**Gate.** `/judge` clean, `make report` leaves no diff, tag `v1.0.0`.
+**Commit.** `p8: evidence ledger, report and presentation`.
+
+## S1: Accelerator (stretch, from P4 exit, separate branch)
+
+**Goal.** O(1) settlement for unchanged positions, equal to the entry list.
+**Spec.** Appendix A.
+**Ship criterion.** D-05b on every CI invariant run, and a gas table that shows the win. Otherwise it stays on its branch and `docs/ACCELERATOR.md` explains why, with the failing run.
+**Commit.** `s1: band-growth accelerator`.
+
+## Thu 3 Dec: buffer and submission
+
+Freeze `main` at `v1.0.0`. Submit the repository, the video, the slides and the deployment addresses. Fixes after the freeze go only to the README's known limitations.

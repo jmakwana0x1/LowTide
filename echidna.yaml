@@ -1,0 +1,11 @@
+# Echidna configuration for the Chimera suite in test/recon/. Same properties as the Foundry invariants.
+testMode: assertion
+testLimit: 100000
+seqLen: 100
+shrinkLimit: 5000
+corpusDir: "cache/echidna"
+coverage: true
+deployer: "0x10000"
+sender: ["0x10000", "0x20000", "0x30000"]
+allContracts: false
+cryticArgs: ["--foundry-compile-all"]

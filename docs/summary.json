@@ -1,0 +1,40 @@
+{
+  "generatedBy": "make report (reference/tools/make_report.py). Do not edit by hand.",
+  "commit": null,
+  "chainId": 1301,
+  "hook": null,
+  "receiptGatedIncentives": null,
+  "permissionBitmap": null,
+  "toolchain": {
+    "foundry": null,
+    "solc": "0.8.26",
+    "halmos": null,
+    "echidna": null,
+    "medusa": null,
+    "python": null
+  },
+  "tests": {
+    "unit": null,
+    "fuzz": null,
+    "invariant": { "count": null, "runs": null, "depth": null },
+    "echidna": null,
+    "medusa": null,
+    "halmosChecksProved": null,
+    "differential": null,
+    "fork": null
+  },
+  "propertiesByStatus": { "proved": null, "fuzzed": null, "unit": null, "open": null },
+  "mutationScore": null,
+  "coverage": { "lines": null, "branches": null },
+  "gas": {
+    "firstCallHealthy": null,
+    "firstCallShort": null,
+    "laterSwapNoSurcharge": null,
+    "surchargedSwapExactIn": null,
+    "surchargedSwapExactOut": null,
+    "agedRemoval": null,
+    "youngRemoval": null,
+    "settlePerEntry": null
+  },
+  "demoTransactions": []
+}

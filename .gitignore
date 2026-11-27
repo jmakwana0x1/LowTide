@@ -1,0 +1,31 @@
+# Build
+out/
+cache/
+broadcast/*/31337/
+reports/
+
+# Secrets and personal config
+.env
+.env.*
+!.env.example
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Tooling
+crytic-export/
+medusa-corpus/
+.DS_Store
+
+# Claude Code hook state
+.claude/.gate-blocks
+
+# Windows download artifacts
+*:Zone.Identifier
+
+# Private working notes (pitch prep, setup notes, README template); agents read them locally
+private/

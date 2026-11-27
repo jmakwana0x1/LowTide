@@ -1,0 +1,63 @@
+# LOWTIDE Foundry configuration.
+# Phase 0 checks every key against the pinned Foundry 1.8.x with `forge config` and against the
+# Uniswap v4 template at the pinned commit. Do not add keys without a reason in a comment.
+
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["lib"]
+solc_version = "0.8.26"
+evm_version = "cancun"            # v4-core needs transient storage (EIP-1153)
+via_ir = true                     # hook callbacks are stack-heavy; keep in step with the v4 template
+optimizer = true
+optimizer_runs = 10_000
+bytecode_hash = "none"
+ffi = false                       # mutation testing rejects ffi; differential tests use profile.diff
+fs_permissions = [{ access = "read", path = "./reference" }]
+
+[fuzz]
+runs = 1_000
+max_test_rejects = 65_536
+corpus_dir = "cache/fuzz-corpus"
+
+[invariant]
+runs = 256
+depth = 200
+fail_on_revert = false            # reverts are classified by the handler (property C-05)
+shrink_run_limit = 5_000
+show_metrics = true
+check_interval = 1                # check invariants after every call
+max_block_delay = 3               # fuzz block boundaries: opens, ages and lots depend on them
+corpus_dir = "cache/invariant-corpus"
+
+[mutation]
+timeout = 30
+
+[profile.ci.fuzz]
+runs = 10_000
+
+[profile.ci.invariant]
+runs = 1_000
+depth = 500
+
+[profile.diff]
+ffi = true                        # the only profile allowed to shell out (reference/ via vm.ffi)
+
+[fmt]
+line_length = 110
+tab_width = 4
+bracket_spacing = false
+int_types = "long"
+quote_style = "double"
+number_underscore = "thousands"
+sort_imports = true
+
+[rpc_endpoints]
+unichain_sepolia = "https://sepolia.unichain.org"
+mainnet = "${MAINNET_RPC_URL}"
+
+[etherscan]
+# Etherscan V2 multichain key. Phase 7 confirms `forge verify-contract --chain 1301` succeeds before the demo.
+unichain_sepolia = { key = "${ETHERSCAN_API_KEY}", chain = 1301 }

@@ -1,0 +1,114 @@
+# Property Catalogue
+
+Every rule in `docs/SPEC.md` is a numbered property here. Every property has at least one engine and one named test. Tests carry the ID in their name (`invariant_D01_conservation`, `check_R02_rateMonotone`) and in their NatSpec, so `grep D01` finds the rule, the test and the README claim.
+
+**Engines.** `H` Halmos symbolic, `U` Foundry unit, `F` Foundry fuzz, `I` Foundry handler invariant, `C` Chimera suite on Echidna and Medusa, `X` differential against `reference/` via `vm.ffi`, `K` fork test, `G` gas snapshot, `M` mutation run.
+
+**Status** column is filled by `make report` from test results: `proved` (H), `fuzzed` (I, C, F, X), `unit`, `open`.
+
+## M: the meter (SPEC 4)
+
+| ID | Property | Engines | Test | Phase |
+|---|---|---|---|---|
+| M-01 | `D_s(b)` equals the pre-fee input the PoolManager charges to swap from `p_b` to `e_s(b)`, at zero tolerance. | U, F, K | `diff_M01_meterEqualsPoolSwap` | 1 |
+| M-02 | `D_s(b)` equals the Python reference on fuzzed books. | X | `diff_M02_meterEqualsReference` | 1 |
+| M-03 | For every config `createPool` accepts, every walk completes within `stepBound <= MAX_WALK_STEPS`; `capped` never fires, even with every tick in the band initialized. | H, F | `check_M03_stepBoundCoversBand`, `testFuzz_M03_floodedBandNeverCaps` | 1 |
+| M-04 | The sum of all positions' contributions never exceeds `D_s(b)`, and `D_s(b)` minus that sum is at most the walk's step count. | F, I, X | `invariant_M04_contributionsNeverExceedDepth` | 1 |
+| M-05 | `contributionAt` is monotone in liquidity and in range, zero outside the band, and splitting a range changes the total by at most one unit. | H | `check_M05_contributionMonotone`, `check_M05_contributionSplit` | 1 |
+| M-06 | `e_bid < p < e_ask` for every valid `p`, and one function supplies the edges to the meter, the closed form and the reference. | H, U | `check_M06_edgesBracketPrice` | 1 |
+| M-07 | An early-stop walk that stops implies rate zero, and the full walk on the same book also gives rate zero. | F, I | `testFuzz_M07_earlyStopNeverChangesRate` | 2 |
+
+## R: pricing (SPEC 5)
+
+| ID | Property | Engines | Test | Phase |
+|---|---|---|---|---|
+| R-01 | The rate is zero exactly when `P >= T * (1 - s0)`. | H | `check_R01_zeroAtOrAboveThreshold` | 2 |
+| R-02 | The rate is non-increasing in `P`, equals `maxRatePips` at `P = 0`, and never exceeds it. | H | `check_R02_rateMonotoneBounded` | 2 |
+| R-03 | Every swap in a block sees the rate stored at that block's open. | I, C | `invariant_R03_rateFixedPerBlock` | 2 |
+| R-04 | An aged withdrawal leaves priced depth unchanged at the next open when the price has not moved, before decay. | U, I | `test_R04_agedWithdrawalNeutral`, `invariant_R04_withdrawalNeverRaisesRate` | 2 |
+| R-05 | A young withdrawal returns priced depth to its level before that liquidity arrived and never adds to `W`. | U, I | `test_R05_youngWithdrawalNeutral` | 2 |
+| R-06 | Decay is monotone non-increasing in elapsed blocks, halves after `H` blocks within one unit, never exceeds its input, and composes: decaying over `d1` then `d2` equals decaying over `d1 + d2` within two units. | F, H | `testFuzz_R06_decayMonotone`, `testFuzz_R06_decayComposes`, `check_R06_decayBounded` | 2 |
+| R-07 | Liquidity added or removed after a block's open never changes that block's depth or rate. | I, C | `invariant_R07_openIsFirstCall` | 2 |
+
+## C: collection (SPEC 6)
+
+| ID | Property | Engines | Test | Phase |
+|---|---|---|---|---|
+| C-01 | A `zeroForOne` swap pays a surcharge if and only if `r_bid > 0`; a `oneForZero` swap if and only if `r_ask > 0`. | I, C | `invariant_C01_onlyShortSidePays` | 3 |
+| C-02 | An exact-input swapper pays exactly `A` and the pool receives `A - fee`; an exact-output swapper receives exactly `amountSpecified` and pays `N + fee`. | U, F | `testFuzz_C02_exactInAmounts`, `testFuzz_C02_exactOutAmounts` | 3 |
+| C-03 | The hook's ERC-6909 balance rises by exactly the fee on each surcharged swap and by exactly the refund on each young exit. | U, I | `invariant_C03_custodyMatchesLedger` | 3 |
+| C-04 | When the fee would consume the whole input it is waived, and the swap succeeds. | F | `testFuzz_C04_dustWaived` | 3 |
+| C-05 | Any swap the bare pool would accept succeeds through the hook; the handler fails the run on any revert originating in the hook. | I, C | `invariant_C05_noHookReverts` | 3 |
+
+## D: distribution (SPEC 7)
+
+| ID | Property | Engines | Test | Phase |
+|---|---|---|---|---|
+| D-01 | Per currency, `collected = claimed + owed + pending + open + dust`, with `0 <= dust <= entries * positions`. | I, C, H (ledger model) | `invariant_D01_conservation`, `invariant_D01_ledgerModel` (Halmos) | 4 |
+| D-02 | The hook's ERC-6909 balance per currency is at least `owed + pending + open`. | I, C | `invariant_D02_solvency` | 4 |
+| D-03 | A position with zero liquidity at the open of block `q` earns nothing from `q`; same-block JIT earns zero. | I, C | `invariant_D03_presentAtOpen` | 4 |
+| D-04 | Two positions present at an open earn in the ratio of their contributions, within one unit. | F | `testFuzz_D04_proRata` | 4 |
+| D-05 | Every position's settled earnings equal the brute-force reference over entries and segments. | I, X | `invariant_D05_matchesOracle`, `diff_D05_matchesReference` | 4 |
+| D-05b | Stretch: accelerator credit equals entry-list credit within the number of entries processed, and never exceeds the real-valued credit. | I, X | `invariant_D05b_acceleratorEqualsEntryList` | S1 |
+| D-06 | Any sequence of page sizes yields the same earnings and receipt as one full settlement. | F | `testFuzz_D06_pagingInvariant` | 4 |
+| D-07 | Adds and removals succeed with any number of unsettled entries. | I | `invariant_D07_changesNeverWait` | 4 |
+
+## X: exit pricing (SPEC 8)
+
+| ID | Property | Engines | Test | Phase |
+|---|---|---|---|---|
+| X-01 | A young exit's refund equals the reference sum of `V * (rate(P - c) - r)` over its lifetime, capped by the withdrawn amount, and is never negative. | U, F, X, H | `test_X01_refundMatchesReference`, `check_X01_refundNonNegative` | 5 |
+| X-02 | For any sequence, a spoofer's surcharge saved never exceeds its refund plus forfeit. | I, C | `invariant_X02_spoofNeverProfits` | 5 |
+| X-03 | Removing liquidity older than `k` blocks never pays a refund or a forfeit. | I, C | `invariant_X03_agedExitsFree` | 5 |
+| X-04 | A forfeit equals exactly what the young amount earned; `owed` never goes negative; lots match youngest first however a removal is split. | F, I | `testFuzz_X04_forfeitExact`, `invariant_X04_owedNonNegative` | 5 |
+| X-05 | A refund never exceeds the withdrawn amount in its currency, and never makes a removal revert. | F, I | `testFuzz_X05_refundNeverReverts` | 5 |
+
+## E: receipts (SPEC 9, 10)
+
+| ID | Property | Engines | Test | Phase |
+|---|---|---|---|---|
+| E-01 | Every receipt field is non-decreasing. | I, C | `invariant_E01_receiptsMonotone` | 5 |
+| E-02 | `suppliedBid` and `suppliedAsk` equal the reference sum of contributions over entries present. | I, X | `invariant_E02_suppliedMatchesOracle` | 5 |
+| E-03 | `withdrawnInShortfall` grows exactly when aged liquidity is removed while that side's rate is positive. | U | `test_E03_shortfallWithdrawalRecorded` | 5 |
+| E-04 | `ReceiptGatedIncentives` pays zero for any window with a refund or a shortfall withdrawal, and never pays beyond its budget. | U, F | `test_E04_gatedByReceipt`, `testFuzz_E04_budgetCap` | 5 |
+
+## S: safety (SPEC 2.3, 7.4, 11, 13)
+
+| ID | Property | Engines | Test | Phase |
+|---|---|---|---|---|
+| S-01 | The mined address validates against the permission table, and removing any single flag breaks a named test. | U | `test_S01_permissionsValidate`, `test_S01_eachFlagRequired` | 0 |
+| S-02 | Only `createPool` can initialize a pool on this hook, and only the PoolManager can call hook callbacks. | U | `test_S02_directInitializeReverts`, `test_S02_onlyPoolManager` | 0 |
+| S-03 | Only the PositionManager owner of `salt`, or the sender for other positions, can claim; `hookData` never changes identity. | U, F | `testFuzz_S03_onlyOwnerClaims` | 4 |
+| S-04 | Each rounding site follows SPEC 13 at its boundary values. | H, F | `check_S04_*` per site | 1 to 5 |
+| S-05 | `claim` cannot be re-entered, and `unlockCallback` accepts only the PoolManager. | U | `test_S05_claimNonReentrant` | 4 |
+
+## G: budgets (ARCHITECTURE 5)
+
+| ID | Property | Engines | Test | Phase |
+|---|---|---|---|---|
+| G-01 | Every gas path has a snapshot, the walk never exceeds `2 * MAX_WALK_STEPS` steps, and `forge snapshot --check` passes. | G | `test/gas/*.t.sol` | 2 onward |
+| G-02 | The mutation score on `src/` meets the target in `docs/TESTING.md`, and every survivor is triaged in `docs/MUTATION.md`. | M | `make mutate` | 6 |
+
+## Property to threat map
+
+| Threat (THREAT_MODEL) | Properties |
+|---|---|
+| T-01 same-block spoof | R-07 |
+| T-02 cross-block spoof | X-01, X-02 |
+| T-03 manufactured scarcity | R-04 |
+| T-04 `W` inflation by churn | R-05 |
+| T-05 price push before the open | C-01 |
+| T-06 rate gaming inside a block | R-03 |
+| T-07 rounding drain | D-01, D-02, S-04 |
+| T-08 JIT capture | D-03 |
+| T-09 forfeit evasion | X-04 |
+| T-10 claim theft | S-03, S-05 |
+| T-11 paging manipulation | D-06 |
+| T-12 tick flooding | M-03, G-01 |
+| T-13 distribution griefing | D-07, G-01 |
+| T-14 blocked withdrawals | D-07, X-05 |
+| T-15 hook-induced swap reverts | C-04, C-05 |
+| T-16 permission mismatch | S-01 |
+| T-17, T-18 foreign pools, callback spoofing | S-02, S-05 |
+| T-19 identity through `hookData` | S-03 |
+| T-21 block-number assumptions | R-07 |

@@ -1,0 +1,130 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 21 * * *" # nightly deep run, 02:47 IST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FOUNDRY_VERSION: v1.8.3
+  HALMOS_VERSION: 0.3.3
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  fast:
+    name: fmt, build, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: "${{ env.FOUNDRY_VERSION }}" }
+      - run: forge fmt --check
+      - run: forge build --sizes
+      - run: forge test -vv
+
+  gas:
+    name: gas snapshots
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: "${{ env.FOUNDRY_VERSION }}" }
+      - run: forge snapshot --match-path 'test/gas/**' --check
+
+  differential:
+    name: differential (vm.ffi)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ env.PYTHON_VERSION }}" }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: "${{ env.FOUNDRY_VERSION }}" }
+      - run: python3 -I reference/spec_examples.py
+      - run: FOUNDRY_PROFILE=diff forge test --match-path 'test/diff/**' -vv
+
+  halmos:
+    name: symbolic (halmos)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ env.PYTHON_VERSION }}" }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: "${{ env.FOUNDRY_VERSION }}" }
+      - run: pip install "halmos==${{ env.HALMOS_VERSION }}"
+      - run: make halmos
+
+  static:
+    name: static analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ env.PYTHON_VERSION }}" }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: "${{ env.FOUNDRY_VERSION }}" }
+      - run: pip install slither-analyzer
+      - run: slither . --config-file slither.config.json
+      - run: npm install -g @cyfrin/aderyn && aderyn .
+
+  deep:
+    name: deep invariants
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: "${{ env.FOUNDRY_VERSION }}" }
+      - run: FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**' -vv
+
+  fuzzers:
+    name: echidna and medusa
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ env.PYTHON_VERSION }}" }
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.22" }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: "${{ env.FOUNDRY_VERSION }}" }
+      - run: pip install crytic-compile
+      - run: go install github.com/crytic/medusa@v1.5.1
+      - uses: crytic/echidna-action@v2
+        with:
+          files: .
+          contract: CryticTester
+          config: echidna.yaml
+          crytic-args: --foundry-compile-all
+      - run: medusa fuzz --timeout 3000
+
+  mutation:
+    name: mutation testing
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: "${{ env.FOUNDRY_VERSION }}" }
+      - run: make mutate
+      - uses: actions/upload-artifact@v4
+        with: { name: mutation-report, path: reports/mutation.json }
