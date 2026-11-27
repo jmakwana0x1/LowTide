@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+
+import {ConfigField, DeclineReason, PoolConfig, Side} from "../types/LowtideTypes.sol";
+
+/// @title ILowtide
+/// @notice External API of the LOWTIDE hook: pool registration, views, and every event and error of SPEC 12.
+/// @dev `NotPoolManager` (SPEC 12) is inherited from OpenZeppelin `BaseHook`, which raises it on every callback
+///      not sent by the PoolManager, so it is not redeclared here.
+interface ILowtide {
+    /// @notice Fires when `createPool` binds a pool to LOWTIDE.
+    /// @param poolId The v4 pool id.
+    /// @param curator The recorded curator; the caller when the config named none.
+    /// @param cfg The config stored for the pool, fixed for its life.
+    event PoolRegistered(PoolId indexed poolId, address indexed curator, PoolConfig cfg);
+
+    /// @notice Fires at the open of a block, after the measurement and pricing of both sides (SPEC 3).
+    /// @param poolId The v4 pool id.
+    /// @param blockNumber The block being opened.
+    /// @param sqrtPriceX96 Open price `p_b`, as sqrtPriceX96.
+    /// @param depthBid Measured bid depth `D_bid`, in token0.
+    /// @param depthAsk Measured ask depth `D_ask`, in token1.
+    /// @param pricedBid Priced bid depth `P_bid = D_bid + W_bid`, in token0.
+    /// @param pricedAsk Priced ask depth `P_ask = D_ask + W_ask`, in token1.
+    /// @param rateBid Bid surcharge rate for the block, in pips.
+    /// @param rateAsk Ask surcharge rate for the block, in pips.
+    event Opened(
+        PoolId indexed poolId,
+        uint256 blockNumber,
+        uint160 sqrtPriceX96,
+        uint256 depthBid,
+        uint256 depthAsk,
+        uint256 pricedBid,
+        uint256 pricedAsk,
+        uint24 rateBid,
+        uint24 rateAsk
+    );
+
+    /// @notice Fires when the meter cannot complete a side's walk, so that side prices at zero (SPEC 4.3).
+    /// @param poolId The v4 pool id.
+    /// @param side The side whose measurement was declined.
+    /// @param reason Why the walk did not complete.
+    event MeasurementDeclined(PoolId indexed poolId, Side side, DeclineReason reason);
+
+    /// @notice Fires when a swap pays the surcharge (SPEC 6.3).
+    /// @param poolId The v4 pool id.
+    /// @param side The side the swap consumed.
+    /// @param sender The swap's `sender` as the PoolManager reports it.
+    /// @param netInput Net input `N` that reached the pool, in the side's input currency.
+    /// @param fee Surcharge collected, in the side's input currency.
+    event Surcharged(PoolId indexed poolId, Side side, address indexed sender, uint256 netInput, uint256 fee);
+
+    /// @notice Fires when the close of a surcharged block appends an entry (SPEC 3 step 1).
+    /// @param poolId The v4 pool id.
+    /// @param index The entry's index in the pool's entry list.
+    /// @param blockNumber The closed block `q`.
+    /// @param wBid Bid entry rate `w_bid`, surcharge per unit of depth scaled by `RATE_SCALE`.
+    /// @param wAsk Ask entry rate `w_ask`, surcharge per unit of depth scaled by `RATE_SCALE`.
+    event EntryAppended(
+        PoolId indexed poolId, uint256 index, uint256 blockNumber, uint256 wBid, uint256 wAsk
+    );
+
+    /// @notice Fires when an aged removal adds its band contribution to withheld depth (SPEC 5.1).
+    /// @param poolId The v4 pool id.
+    /// @param positionKey The v4 position key.
+    /// @param bidDepth Bid contribution added to `W_bid`, in token0.
+    /// @param askDepth Ask contribution added to `W_ask`, in token1.
+    event Withheld(PoolId indexed poolId, bytes32 indexed positionKey, uint256 bidDepth, uint256 askDepth);
+
+    /// @notice Fires when a young exit is priced (SPEC 8).
+    /// @param poolId The v4 pool id.
+    /// @param positionKey The v4 position key.
+    /// @param youngLiquidity Liquidity drawn from young lots, in liquidity units.
+    /// @param refund0 Refund taken, in token0.
+    /// @param refund1 Refund taken, in token1.
+    /// @param forfeit0 Earnings forfeited, in token0.
+    /// @param forfeit1 Earnings forfeited, in token1.
+    event ExitPriced(
+        PoolId indexed poolId,
+        bytes32 indexed positionKey,
+        uint128 youngLiquidity,
+        uint256 refund0,
+        uint256 refund1,
+        uint256 forfeit0,
+        uint256 forfeit1
+    );
+
+    /// @notice Fires when `settle` processes a page of entries for a position (SPEC 7.3).
+    /// @param positionKey The v4 position key.
+    /// @param fromIndex First entry index processed.
+    /// @param toIndex Entry index the cursor advanced to, exclusive.
+    /// @param earned0 Earnings credited, in token0.
+    /// @param earned1 Earnings credited, in token1.
+    event Settled(
+        bytes32 indexed positionKey, uint256 fromIndex, uint256 toIndex, uint256 earned0, uint256 earned1
+    );
+
+    /// @notice Fires when a position owner claims what it is owed (SPEC 7.4).
+    /// @param positionKey The v4 position key.
+    /// @param to Recipient of the tokens.
+    /// @param amount0 Amount paid, in token0.
+    /// @param amount1 Amount paid, in token1.
+    event Claimed(bytes32 indexed positionKey, address indexed to, uint256 amount0, uint256 amount1);
+
+    /// @notice A pool is not bound to this hook: `createPool` got a key for another hook, or `beforeInitialize`
+    ///         found no stored config (SPEC 2.3).
+    error NotRegistered();
+
+    /// @notice `initialize` was called on the PoolManager directly instead of through `createPool` (SPEC 2.3).
+    error DirectInitialize();
+
+    /// @notice The key carries the dynamic-fee flag; LOWTIDE never touches the LP fee (SPEC 2.3 step 1).
+    error DynamicFeeRejected();
+
+    /// @notice The band is too wide for the tick spacing: a walk could need more than `max` steps (SPEC 2.3).
+    /// @param stepBound Steps a walk could need, from `BandEdges.stepBound`.
+    /// @param max The cap, `MAX_WALK_STEPS`.
+    error BandTooWideForSpacing(uint256 stepBound, uint256 max);
+
+    /// @notice A config field is outside its SPEC 2.1 bounds (SPEC 2.3 step 2).
+    /// @param field The first field, in SPEC 2.1 order, that failed.
+    error ConfigOutOfBounds(ConfigField field);
+
+    /// @notice The caller does not own the position it tried to claim for (SPEC 7.4).
+    error NotPositionOwner();
+
+    /// @notice Binds a new pool to LOWTIDE with a fixed config and initializes it on the PoolManager.
+    /// @dev SPEC 2.3. The only path to a pool on this hook: `beforeInitialize` rejects every other sender.
+    /// @param key The v4 pool key; `key.hooks` must be this hook and the fee must be static.
+    /// @param sqrtPriceX96 Initial price, as sqrtPriceX96.
+    /// @param cfg Pool parameters within SPEC 2.1 bounds; a zero `curator` records the caller.
+    function createPool(PoolKey calldata key, uint160 sqrtPriceX96, PoolConfig calldata cfg) external;
+
+    /// @notice Returns the config stored for a pool.
+    /// @param poolId The v4 pool id.
+    /// @return cfg The stored config; all zero when the pool is not registered.
+    function configOf(PoolId poolId) external view returns (PoolConfig memory cfg);
+}

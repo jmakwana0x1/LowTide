@@ -6,3 +6,5 @@ solady/=lib/solady/src/
 forge-std/=lib/forge-std/src/
 halmos-cheatcodes/=lib/halmos-cheatcodes/src/
 @chimera/=lib/chimera/src/
+permit2/=lib/v4-periphery/lib/permit2/
+solmate/=lib/v4-core/lib/solmate/

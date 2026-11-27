@@ -73,6 +73,19 @@ Each record is short and final. To revisit one, add a new record that supersedes
 
 **Decision.** Inherit `BaseHook` from `OpenZeppelin/uniswap-hooks` v1.1.1, pinned by commit hash; port KEEL's meter rather than rewrite it; mine the address with v4-periphery `HookMiner` and deploy through the CREATE2 deployer directly with salt and initcode.
 **Consequences.** Audited entrypoints; one fewer novelty to defend. The UHI11 template's warning applies: a plain `new Hook{salt}` sent as CREATE can land at an unmined address, so deployment goes through the deployer contract.
+**Pins (Phase 0, 2026-11-27).** Template `Uniswap/v4-template` at `1fbf95547791f0821a170b88c750cb2e04e6818b`; only its layout is taken, not its sample hook, its hookmate dependency, its solc 0.8.30 or its uniswap-hooks v1.1.0. Toolchain: Foundry 1.8.3 (`cae51ad`), locally and in CI. Dependencies, in `foundry.lock`:
+
+| Path | Source | Rev |
+|---|---|---|
+| `lib/v4-core` | `uniswap/v4-core` | `59d3ecf53afa9264a16bba0e38f4c5d2231f80bc` (v4-core 1.0.2) |
+| `lib/v4-periphery` | `uniswap/v4-periphery` | `7ebd04b161745b75ed0c24ba2df3bc7c25f65606` |
+| `lib/uniswap-hooks` | `OpenZeppelin/uniswap-hooks` | v1.1.1, `bd5287c4a9f5c22c2393f7587a9b357662916115` |
+| `lib/solady` | `Vectorized/solady` | v0.1.27, `ca783f241435e5c4662b0175a1fae58f8cf7e3c5` |
+| `lib/forge-std` | `foundry-rs/forge-std` | v1.17.0, `f3dae6e6ee381f25eb6a246f7da9b85c91a68219` |
+| `lib/halmos-cheatcodes` | `a16z/halmos-cheatcodes` | `6da4e692c357ba6d641a2e677a28298cac9f76ab` |
+| `lib/chimera` | `Recon-Fuzz/chimera` | `463c0d4134931de315234be94eb21f1f032ea138` |
+
+One copy of v4-core: uniswap-hooks v1.1.1 vendors v4-core at `d153b04`, which is `59d3ecf` plus CI-only commits, and v4-periphery at `7ebd04b` vendors `59d3ecf` itself. `remappings.txt` sends every `@uniswap/v4-core/` import to `lib/v4-core`, so `PoolKey` and the other v4 types exist once. `59d3ecf` is also the v4-core KEEL was built on, which Phase 1 ports from. `permit2/` and `solmate/` remap to the copies under v4-periphery and v4-core, for the PositionManager and the test fixture's Permit2 and tokens.
 
 ## ADR-013: Every property has an engine, and every engine has a reason
 

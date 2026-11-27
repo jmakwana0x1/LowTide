@@ -37,7 +37,9 @@ jobs:
         with: { submodules: recursive }
       - uses: foundry-rs/foundry-toolchain@v1
         with: { version: "${{ env.FOUNDRY_VERSION }}" }
-      - run: forge snapshot --match-path 'test/gas/**' --check
+      # Guards like this one turn each job on when its phase lands its files (P0 has only unit tests).
+      - if: hashFiles('test/gas/**') != ''
+        run: forge snapshot --match-path 'test/gas/**' --check
 
   differential:
     name: differential (vm.ffi)
@@ -50,7 +52,8 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
         with: { version: "${{ env.FOUNDRY_VERSION }}" }
       - run: python3 -I reference/spec_examples.py
-      - run: FOUNDRY_PROFILE=diff forge test --match-path 'test/diff/**' -vv
+      - if: hashFiles('test/diff/**') != ''
+        run: FOUNDRY_PROFILE=diff forge test --match-path 'test/diff/**' -vv
 
   halmos:
     name: symbolic (halmos)
@@ -63,7 +66,8 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
         with: { version: "${{ env.FOUNDRY_VERSION }}" }
       - run: pip install "halmos==${{ env.HALMOS_VERSION }}"
-      - run: make halmos
+      - if: hashFiles('test/symbolic/**') != ''
+        run: make halmos
 
   static:
     name: static analysis
@@ -76,8 +80,12 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
         with: { version: "${{ env.FOUNDRY_VERSION }}" }
       - run: pip install slither-analyzer
+      # Runs from Phase 0 so findings are visible; advisory until Phase 6 triages every finding in
+      # docs/STATIC_ANALYSIS.md and removes continue-on-error.
       - run: slither . --config-file slither.config.json
+        continue-on-error: true
       - run: npm install -g @cyfrin/aderyn && aderyn .
+        continue-on-error: true
 
   deep:
     name: deep invariants
@@ -89,7 +97,8 @@ jobs:
         with: { submodules: recursive }
       - uses: foundry-rs/foundry-toolchain@v1
         with: { version: "${{ env.FOUNDRY_VERSION }}" }
-      - run: FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**' -vv
+      - if: hashFiles('test/invariant/**') != ''
+        run: FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**' -vv
 
   fuzzers:
     name: echidna and medusa
@@ -105,15 +114,19 @@ jobs:
         with: { go-version: "1.22" }
       - uses: foundry-rs/foundry-toolchain@v1
         with: { version: "${{ env.FOUNDRY_VERSION }}" }
-      - run: pip install crytic-compile
-      - run: go install github.com/crytic/medusa@v1.5.1
-      - uses: crytic/echidna-action@v2
+      - if: hashFiles('test/recon/**') != ''
+        run: pip install crytic-compile
+      - if: hashFiles('test/recon/**') != ''
+        run: go install github.com/crytic/medusa@v1.5.1
+      - if: hashFiles('test/recon/**') != ''
+        uses: crytic/echidna-action@v2
         with:
           files: .
           contract: CryticTester
           config: echidna.yaml
           crytic-args: --foundry-compile-all
-      - run: medusa fuzz --timeout 3000
+      - if: hashFiles('test/recon/**') != ''
+        run: medusa fuzz --timeout 3000
 
   mutation:
     name: mutation testing

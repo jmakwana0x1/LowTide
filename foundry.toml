@@ -1,6 +1,7 @@
 # LOWTIDE Foundry configuration.
-# Phase 0 checks every key against the pinned Foundry 1.8.x with `forge config` and against the
-# Uniswap v4 template at the pinned commit. Do not add keys without a reason in a comment.
+# Every key was confirmed with `forge config --json` on Foundry 1.8.3 in Phase 0 (ADR-012). Solc 0.8.26
+# and via_ir differ from the Uniswap v4 template at 1fbf955 on purpose: v4-core and the PositionManager
+# pin 0.8.26 exactly, and the PositionManager needs via_ir. Do not add keys without a reason in a comment.
 
 [profile.default]
 src = "src"

@@ -38,6 +38,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - `foundry.toml`, `remappings.txt` and `Makefile` from this kit, each key confirmed with `forge config`.
 - `src/LowtideHook.sol`: `BaseHook` subclass, `getHookPermissions` per SPEC 11, `createPool`, `beforeInitialize` binding, empty callback bodies returning neutral values.
 - `src/types/LowtideTypes.sol`, `src/interfaces/ILowtide.sol` with events and errors from SPEC 12.
+- `src/libraries/BandEdges.sol` with `stepBound` only, ported from KEEL, because `createPool` needs it (SPEC 2.3 step 3).
 - `test/utils/LowtideFixture.sol`: PoolManager, PositionManager, tokens, hook deployed at a mined address.
 - `.github/workflows/ci.yml` running.
 **Properties.** S-01, S-02.
@@ -50,9 +51,10 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 **Spec.** 4.
 **Deliverables.**
 - `src/libraries/BandMeter.sol`: KEEL `DepthLib.walk` and `contributionAt` ported, StateLibrary reads.
-- `src/libraries/BandEdges.sol`: `_bandEdges`, `stepBound` (ported unchanged), constants.
+- `src/libraries/BandEdges.sol`: `_bandEdges` and the sqrt constants. `stepBound` was ported in P0, because `createPool` (SPEC 2.3 step 3) needs it; P1 proves it with M-03.
 - `reference/depth_reference.py`, `reference/ffi_walk.py`, `reference/ffi_contribution.py` ported from KEEL.
 - `test/diff/`, `test/symbolic/BandSymbolic.t.sol`, `test/utils/Books.sol`.
+- A differential fuzz of `stepBound` against the Python reference over the whole registered domain (`bandBps` 50 to 1,000, spacing 1 to 32,767), and an M-03 run at spacing 7 and 2% with a tick initialized at every multiple of the spacing (P0 security review).
 **Properties.** M-01 to M-06, S-04 for the meter and closed-form sites.
 **Gate.** `make gate && make diff && make halmos`.
 **Commit.** `p1: band meter, closed form, differential and symbolic proofs`.
@@ -117,7 +119,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - `test/recon/`: Chimera `Setup`, `BeforeAfter`, `Properties`, `TargetFunctions`, `CryticTester`, `CryticToFoundry`, reusing the Foundry handler logic; `echidna.yaml`; `medusa.json` from `medusa init`.
 - `test/symbolic/LedgerModel.t.sol`: Halmos `invariant_` on the real ledger library with a symbolic entry feed.
 - `make mutate` at or above 85% killed, with `docs/MUTATION.md` triaging every survivor.
-- `docs/STATIC_ANALYSIS.md` triaging Slither and Aderyn.
+- `docs/STATIC_ANALYSIS.md` triaging Slither and Aderyn; remove `continue-on-error` from the CI `static` job.
 - `v4-security-reviewer` subagent run against `docs/THREAT_MODEL.md`; every finding fixed or recorded.
 **Properties.** G-02; every C, D, X, E invariant also green on Echidna and Medusa.
 **Gate.** `make fuzz-all && make halmos && make mutate && make static`.
