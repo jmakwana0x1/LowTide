@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.0, 2026-11-27. Status: normative.
+Version 1.0.1, 2026-11-27. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -56,10 +56,10 @@ LOWTIDE is a Uniswap v4 hook that makes executable depth the unit of both price 
 
 `createPool(PoolKey key, uint160 sqrtPriceX96, PoolConfig cfg)` is the only way to bind a pool to LOWTIDE. It:
 
-1. requires `key.hooks == address(this)` and a static LP fee (the dynamic-fee flag is rejected; LOWTIDE never touches the LP fee);
-2. validates every bound in 2.1;
-3. requires `stepBound(bandBps, key.tickSpacing) <= MAX_WALK_STEPS`, where `stepBound` is ported unchanged from KEEL `MandateLib.stepBound` (commit `c9a5533`): the wider, downward side spans `R` ticks, and a walk takes at most `R / tickSpacing + 3` steps whatever the book contains;
-4. stores `cfg` under the pool id and calls `poolManager.initialize(key, sqrtPriceX96)`.
+1. requires `key.hooks == address(this)` (else `NotRegistered`) and a static LP fee (else `DynamicFeeRejected`; LOWTIDE never touches the LP fee);
+2. validates every bound in 2.1 (else `ConfigOutOfBounds(field)`, naming the first field that fails, in table order);
+3. requires `key.tickSpacing` within v4-core's `[MIN_TICK_SPACING, MAX_TICK_SPACING]` (else v4-core's own `TickSpacingTooSmall` or `TickSpacingTooLarge`, raised before `stepBound` divides by it), then `stepBound(bandBps, key.tickSpacing) <= MAX_WALK_STEPS` (else `BandTooWideForSpacing(stepBound, MAX_WALK_STEPS)`), where `stepBound` is ported unchanged from KEEL `MandateLib.stepBound` (commit `c9a5533`): the wider, downward side spans `R` ticks, and a walk takes at most `R / tickSpacing + 3` steps whatever the book contains;
+4. stores `cfg` under the pool id, with `curator` set to the caller when it is the zero address, emits `PoolRegistered`, and calls `poolManager.initialize(key, sqrtPriceX96)`. A second `createPool` for an initialized key reverts inside the PoolManager and leaves the stored config unchanged.
 
 `beforeInitialize` reverts unless `sender == address(this)` and a config exists for the pool. Consequence: a registered pool's walk always completes, so the capped branch of the meter is unreachable (property M-03). At plus or minus 2%, any tick spacing of 7 or more registers.
 

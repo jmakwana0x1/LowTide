@@ -77,7 +77,7 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 | ID | Property | Engines | Test | Phase |
 |---|---|---|---|---|
 | S-01 | The mined address validates against the permission table, and removing any single flag breaks a named test. | U | `test_S01_permissionsValidate`, `test_S01_eachFlagRequired` | 0 |
-| S-02 | Only `createPool` can initialize a pool on this hook, and only the PoolManager can call hook callbacks. | U | `test_S02_directInitializeReverts`, `test_S02_onlyPoolManager` | 0 |
+| S-02 | Only `createPool` can initialize a pool on this hook, only the PoolManager can call hook callbacks, and `createPool` binds a pool only when every SPEC 2.3 check passes, each failing with its named error. | U | `test_S02_directInitializeReverts`, `test_S02_onlyPoolManager`, `test_S02_createPool*` | 0 |
 | S-03 | Only the PositionManager owner of `salt`, or the sender for other positions, can claim; `hookData` never changes identity. | U, F | `testFuzz_S03_onlyOwnerClaims` | 4 |
 | S-04 | Each rounding site follows SPEC 13 at its boundary values. | H, F | `check_S04_*` per site | 1 to 5 |
 | S-05 | `claim` cannot be re-entered, and `unlockCallback` accepts only the PoolManager. | U | `test_S05_claimNonReentrant` | 4 |
