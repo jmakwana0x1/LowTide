@@ -20,7 +20,7 @@ test/
     LowtideInvariants.t.sol  invariant_<ID>_<name>, afterInvariant, call summary
   recon/                     Chimera: Setup, BeforeAfter, Properties, TargetFunctions, CryticTester, CryticToFoundry
   symbolic/                  Halmos: check_<ID>_<name> on pure libraries; invariant_ on LedgerModel
-  diff/                      diff_<ID>_<name>, vm.ffi to reference/, profile `diff` only
+  diff/                      testDiff_<ID>_<behavior>, vm.ffi to reference/, profile `diff` only
   fork/                      Unichain Sepolia and mainnet forks
   gas/                       vm.startSnapshotGas paths from ARCHITECTURE 5
 ```
@@ -131,7 +131,7 @@ Findings are triaged in `docs/STATIC_ANALYSIS.md`: fixed, false positive (with t
 
 ## 5. Conventions
 
-1. A test name carries its property ID: `test_`, `testFuzz_`, `invariant_`, `check_`, `diff_`, then `<ID>_<behavior>`.
+1. A test name carries its property ID: `test_`, `testFuzz_`, `testDiff_`, `invariant_`, `check_` (Halmos), `property_` (Chimera), then `<ID>_<behavior>`. Differential tests start with `test` because forge runs only names that start with `test` or `invariant`.
 2. Every test has NatSpec: `/// @notice Property D-01: <the property sentence from PROPERTIES.md>`.
 3. A failing property is never weakened to pass. Either the code is wrong, or the spec is, and a spec change goes through SPEC 15.
 4. No sleeps, no wall-clock time, no network outside `fork/` and `diff/`.

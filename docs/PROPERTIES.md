@@ -10,12 +10,12 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 
 | ID | Property | Engines | Test | Phase |
 |---|---|---|---|---|
-| M-01 | `D_s(b)` equals the pre-fee input the PoolManager charges to swap from `p_b` to `e_s(b)`, at zero tolerance. | U, F, K | `diff_M01_meterEqualsPoolSwap` | 1 |
-| M-02 | `D_s(b)` equals the Python reference on fuzzed books. | X | `diff_M02_meterEqualsReference` | 1 |
+| M-01 | `D_s(b)` equals the pre-fee input the PoolManager charges to swap from `p_b` to `e_s(b)`, at zero tolerance. | U, F, K | `testDiff_M01_meterEqualsPoolSwap` | 1 |
+| M-02 | `D_s(b)` equals the Python reference on fuzzed books. | X | `testDiff_M02_meterEqualsReference` | 1 |
 | M-03 | For every config `createPool` accepts, every walk completes within `stepBound <= MAX_WALK_STEPS`; `capped` never fires, even with every tick in the band initialized. | H, F | `check_M03_stepBoundCoversBand`, `testFuzz_M03_floodedBandNeverCaps` | 1 |
-| M-04 | The sum of all positions' contributions never exceeds `D_s(b)`, and `D_s(b)` minus that sum is at most the walk's step count. | F, I, X | `invariant_M04_contributionsNeverExceedDepth` | 1 |
+| M-04 | The sum of all positions' contributions never exceeds `D_s(b)`, and, for a walk of at least one step, `D_s(b)` minus that sum is less than the walk's step count plus the number of positions with liquidity in the band, counting those whose contribution rounds down to zero (SPEC 4.4). | F, I, X | `invariant_M04_contributionsNeverExceedDepth`, `test_M04_gapBelowStepsPlusPositions` (reference) | 1 |
 | M-05 | `contributionAt` is monotone in liquidity and in range, zero outside the band, and splitting a range changes the total by at most one unit. | H | `check_M05_contributionMonotone`, `check_M05_contributionSplit` | 1 |
-| M-06 | `e_bid < p < e_ask` for every valid `p`, and one function supplies the edges to the meter, the closed form and the reference. | H, U | `check_M06_edgesBracketPrice` | 1 |
+| M-06 | `e_bid < p < e_ask` for `p` in `[MIN_SQRT_PRICE + 2, MAX_SQRT_PRICE - 2]`, with both edges in `[MIN_SQRT_PRICE + 1, MAX_SQRT_PRICE - 1]`; outside that domain the side's edge equals `p` (empty band, SPEC 1); and one function supplies the edges to the meter, the closed form and the reference. | H, U | `check_M06_edgesBracketPrice` | 1 |
 | M-07 | An early-stop walk that stops implies rate zero, and the full walk on the same book also gives rate zero. | F, I | `testFuzz_M07_earlyStopNeverChangesRate` | 2 |
 
 ## R: pricing (SPEC 5)
@@ -44,11 +44,11 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 
 | ID | Property | Engines | Test | Phase |
 |---|---|---|---|---|
-| D-01 | Per currency, `collected = claimed + owed + pending + open + dust`, with `0 <= dust <= entries * positions`. | I, C, H (ledger model) | `invariant_D01_conservation`, `invariant_D01_ledgerModel` (Halmos) | 4 |
+| D-01 | Per currency, `collected = claimed + owed + pending + open + dust`, with `0 <= dust <= sum over closed (block, side) pairs e with S > 0 and exact nonzero D of (n_e + ceil(D_e / 2^96) + ceil(S_e * (k_e + n_e) / D_e) - 1)`, where `n_e` is the positions with liquidity in the band and `k_e` the walk's steps (SPEC 7.5). | I, C, H (ledger model), X | `invariant_D01_conservation`, `invariant_D01_ledgerModel` (Halmos), `test_D01_dustBelowBound`, `test_D01_dustBoundAboveRateScale` (reference) | 4 |
 | D-02 | The hook's ERC-6909 balance per currency is at least `owed + pending + open`. | I, C | `invariant_D02_solvency` | 4 |
 | D-03 | A position with zero liquidity at the open of block `q` earns nothing from `q`; same-block JIT earns zero. | I, C | `invariant_D03_presentAtOpen` | 4 |
 | D-04 | Two positions present at an open earn in the ratio of their contributions, within one unit. | F | `testFuzz_D04_proRata` | 4 |
-| D-05 | Every position's settled earnings equal the brute-force reference over entries and segments. | I, X | `invariant_D05_matchesOracle`, `diff_D05_matchesReference` | 4 |
+| D-05 | Every position's settled earnings equal the brute-force reference over entries and segments. | I, X | `invariant_D05_matchesOracle`, `testDiff_D05_matchesReference` | 4 |
 | D-05b | Stretch: accelerator credit equals entry-list credit within the number of entries processed, and never exceeds the real-valued credit. | I, X | `invariant_D05b_acceleratorEqualsEntryList` | S1 |
 | D-06 | Any sequence of page sizes yields the same earnings and receipt as one full settlement. | F | `testFuzz_D06_pagingInvariant` | 4 |
 | D-07 | Adds and removals succeed with any number of unsettled entries. | I | `invariant_D07_changesNeverWait` | 4 |
@@ -63,7 +63,7 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 | X-04 | A forfeit equals exactly what the young amount earned; `owed` never goes negative; lots match youngest first however a removal is split. | F, I | `testFuzz_X04_forfeitExact`, `invariant_X04_owedNonNegative` | 5 |
 | X-05 | Each part of a refund taken in a currency never exceeds the removal's withdrawn amount in that currency, net of other parts taken there; the uncollectable remainder is waived; a refund never makes a removal revert. | F, I | `testFuzz_X05_refundNeverReverts` | 5 |
 | X-06 | While the expiry queue is current, for every block `q` and side `s`, the joint shares of all young lots present at `q`'s open sum to at least `J_s(q)`, however the liquidity is split across lots and owners and wherever it was added; each lot's refund for a block is at least its share. | H, I, C, U | `check_X06_sharesSumAtLeastJ`, `invariant_X06_splitNeverBeatsJoint`, `test_X06_movedInLotsPayJoint` | 5 |
-| X-07 | `Yhat_s(q)` equals the reference ghost walk (v4 amounts rounded down per step) over the unexpired lots exactly, and lies in `[exact - steps, exact]`, where `exact` is the young lots' exact band depth at `q` and `steps` the walk's step count; with a lagging queue it is at least its current-queue value; one open expires at most `EXPIRY_PER_OPEN` lots; a crossing at an exact tick price follows v4's tick convention. | I, X, U | `invariant_X07_ghostMatchesLots`, `diff_X07_yhatMatchesReference`, `test_X07_backlogOverstatesYhat`, `test_X07_pointerAtTickBoundary` | 5 |
+| X-07 | `Yhat_s(q)` equals the reference ghost walk (v4 amounts rounded down per step) over the unexpired lots exactly, and lies in `[exact - steps, exact]`, where `exact` is the young lots' exact band depth at `q` and `steps` the walk's step count; with a lagging queue it is at least its current-queue value; one open expires at most `EXPIRY_PER_OPEN` lots; a crossing at an exact tick price follows v4's tick convention. | I, X, U | `invariant_X07_ghostMatchesLots`, `testDiff_X07_yhatMatchesReference`, `test_X07_backlogOverstatesYhat`, `test_X07_pointerAtTickBoundary` | 5 |
 
 ## E: receipts (SPEC 9, 10)
 

@@ -88,6 +88,39 @@ def decay(w0: int, delta_blocks: int, half_life: int) -> int:
     return int((Decimal(w0) * factor).to_integral_value(rounding=ROUND_FLOOR))
 
 
+RATE_SCALE = 1 << 96
+
+
+def _ceil(x: Fraction) -> int:
+    return -((-x.numerator) // x.denominator)
+
+
+def entry_dust(surcharge: int, steps: list[list[Fraction]]) -> dict:
+    """SPEC 4.4 and 7.5 for one entry, from exact per-step, per-position inputs.
+
+    `steps[j][i]` is position i's exact real-valued input over walk step j. The meter rounds each step's total up
+    (SPEC 13, "Depth"), each contribution is the position's exact total rounded down once (SPEC 13,
+    "Contribution"), `w = floor(S * Q / D)` and each earning is `floor(c * w / Q)`. Requires D > 0.
+    """
+    n_pos = len(steps[0])
+    depth = sum(_ceil(sum(step, Fraction(0))) for step in steps)
+    exact = [sum((step[i] for step in steps), Fraction(0)) for i in range(n_pos)]
+    contributions = [floor(y) for y in exact]
+    w = surcharge * RATE_SCALE // depth
+    earnings = [c * w // RATE_SCALE for c in contributions]
+    # n counts positions in the band: a nonzero exact contribution, even one that rounds down to zero.
+    nonzero = sum(1 for y in exact if y > 0)
+    return {
+        "depth": depth, "contributions": contributions, "w": w, "earnings": earnings,
+        "dust": surcharge - sum(earnings), "steps": len(steps), "n": nonzero,
+    }
+
+
+def dust_bound(surcharge: int, depth: int, steps: int, n: int) -> int:
+    """SPEC 7.5: dust_e < n_e + ceil(D_e / 2^96) + ceil(S_e * (k_e + n_e) / D_e). Returns the strict bound."""
+    return n + -(-depth // RATE_SCALE) + -(-surcharge * (steps + n) // depth)
+
+
 def main() -> None:
     target, s0, rmax, H = 100_000, 2_500, 10_000, 60
 

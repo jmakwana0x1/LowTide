@@ -8,7 +8,7 @@ paths:
 
 ## Names carry the property
 
-`test_<ID>_<behavior>`, `testFuzz_<ID>_<behavior>`, `invariant_<ID>_<name>`, `check_<ID>_<name>` (Halmos), `property_<ID>_<name>` (Chimera), `diff_<ID>_<name>`. IDs are written without the dash in names (`D01`) and with it in prose (`D-01`). A test without a property ID is either a regression test in `test/unit/Regressions.t.sol` or it does not belong.
+`test_<ID>_<behavior>`, `testFuzz_<ID>_<behavior>`, `invariant_<ID>_<name>`, `check_<ID>_<name>` (Halmos), `property_<ID>_<name>` (Chimera), `testDiff_<ID>_<behavior>` (differential; forge runs only names that start with `test` or `invariant`, so the engine is spelled after `test`). IDs are written without the dash in names (`D01`) and with it in prose (`D-01`). A test without a property ID is either a regression test in `test/unit/Regressions.t.sol` or it does not belong.
 
 ## Every test states its property
 

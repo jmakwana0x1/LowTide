@@ -41,7 +41,7 @@ Deployment (`make deploy-sepolia`, `make demo-sepolia`) is run by a human only.
 ## Conventions
 
 - Solidity 0.8.26, `evm_version = cancun`. Custom errors, no revert strings. NatSpec on every contract, function, event, error and non-obvious storage variable.
-- Test names carry the property ID: `invariant_D01_conservation`, `check_R02_rateMonotoneBounded`, `diff_M01_meterEqualsPoolSwap`.
+- Test names carry the property ID: `invariant_D01_conservation`, `check_R02_rateMonotoneBounded`, `testDiff_M01_meterEqualsPoolSwap`.
 - Every rounding site has a comment naming its direction and the SPEC 13 row.
 - No em-dashes or en-dashes in any file.
 - Never weaken a test to make it pass. Never claim in the README what the Claims Ledger cannot prove.

@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.1, 2026-11-27. Status: normative.
+Version 1.1.2, 2026-11-27. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -15,7 +15,7 @@ LOWTIDE is a Uniswap v4 hook that makes executable depth the unit of both price 
 | Side | `BID`: the price falls, `zeroForOne` swaps, token0 is the input. `ASK`: the price rises, `oneForZero` swaps, token1 is the input. |
 | Open | The first hook callback for a pool in a block (`beforeAddLiquidity`, `beforeRemoveLiquidity` or `beforeSwap`). Nothing in the block precedes it. |
 | Open price `p_b` | `slot0.sqrtPriceX96` read at the open of block `b`. |
-| Band | `[p_b * sqrt(1 - x), p_b * sqrt(1 + x)]` in sqrt-price, `x = bandBps / 10_000`. The bid edge is `e_bid(b) = p_b * sqrt(1 - x)`, the ask edge `e_ask(b) = p_b * sqrt(1 + x)`. |
+| Band | `[p_b * sqrt(1 - x), p_b * sqrt(1 + x)]` in sqrt-price, `x = bandBps / 10_000`. The bid edge is `e_bid(b) = p_b * sqrt(1 - x)`, the ask edge `e_ask(b) = p_b * sqrt(1 + x)`, both computed by one function, `_bandEdges(p_b, bandBps)`, in this order: rounded down (section 13), clamped into `[MIN_SQRT_PRICE + 1, MAX_SQRT_PRICE - 1]`, the tightest price limits a v4 swap accepts, then capped at `p_b`: `e_bid = min(p_b, max(floor(p_b * sqrt(1 - x)), MIN_SQRT_PRICE + 1))` and `e_ask = max(p_b, min(floor(p_b * sqrt(1 + x)), MAX_SQRT_PRICE - 1))`. For `p_b` in `[MIN_SQRT_PRICE + 2, MAX_SQRT_PRICE - 2]`, `e_bid < p_b < e_ask` and both edges are valid v4 swap limits; at `p_b <= MIN_SQRT_PRICE + 1` (including `MIN_SQRT_PRICE`, which `initialize` accepts) `e_bid = p_b`, and at `p_b = MAX_SQRT_PRICE - 1` `e_ask = p_b` (property M-06). |
 | Depth `D_s(b)` | The pre-fee input, in side `s`'s input currency, that moves the price from `p_b` to `e_s(b)` through the live tick book, computed with v4-core's own swap-step arithmetic (section 4). |
 | Withheld `W_s` | Band contribution of aged liquidity withdrawn recently, decaying with half-life `H` (section 5). |
 | Priced depth `P_s(b)` | `D_s(b) + W_s(b)`. The quantity the rate is computed from. |
@@ -83,6 +83,8 @@ The cache lives in storage keyed by block number. Transient storage resets per t
 
 `D_s(b)` is the sum, over the steps of an exact-input replay with an unbounded amount from `p_b` to `e_s(b)`, of each step's pre-fee `amountIn` from `SwapMath.computeSwapStep`. Every step reaches its step target, so the sum equals `getAmount0Delta` (bid) or `getAmount1Delta` (ask) summed per interval with the pool's rounding (up). Zero-liquidity intervals cost nothing to cross; that is pool semantics.
 
+At the extremes of the price domain the clamp in section 1 can put a side's edge at `p_b` (`p_b <= MIN_SQRT_PRICE + 1` for the bid, `p_b >= MAX_SQRT_PRICE - 1` for the ask). That side's band is then empty: the walk takes no step, `D_s(b) = 0`, no swap on that side can execute at `p_b`, and any surcharge `S_s` collected on it later in the block carries forward under section 3 step 1.
+
 ### 4.2 Implementation
 
 Port KEEL `DepthLib.walk` (commit `c9a5533`) with its step accounting, its `anchorMismatch` and `exhausted` states and its early stop at `depthTarget`. Replace the external `ITickSource` calls with internal `StateLibrary.getTickBitmap` and `StateLibrary.getTickLiquidity` reads (`extsload`), which saves an external call per step. The band edges come from one function, `_bandEdges(p_b, bandBps)`, used by the meter, the closed form and every test.
@@ -93,7 +95,7 @@ If a walk reports `anchorMismatch`, `exhausted` or `capped`, the side's rate for
 
 ### 4.4 Contribution, closed form
 
-`c(L, [l, u), b, s) = contributionAt(L, sqrtAt(l), sqrtAt(u), p_b, e_s(b))`, ported from KEEL `DepthLib.contributionAt`: `L * (sqrt(min(e, upper)) - sqrt(max(p, lower)))` in token1 upward, `L * (1/sqrt(max(e, lower)) - 1/sqrt(min(p, upper)))` in token0 downward, one rounding, down. Because the meter rounds up per step and the closed form rounds down once, the sum of all positions' contributions never exceeds `D_s(b)`, and the gap is at most one unit per step (property M-04). That inequality is what makes every payout in section 7 solvent.
+`c(L, [l, u), b, s) = contributionAt(L, sqrtAt(l), sqrtAt(u), p_b, e_s(b))`, ported from KEEL `DepthLib.contributionAt`: `L * (sqrt(min(e, upper)) - sqrt(max(p, lower)))` in token1 upward, `L * (1/sqrt(max(e, lower)) - 1/sqrt(min(p, upper)))` in token0 downward, one rounding, down. Because the meter rounds up per step and the closed form rounds down once, the sum of all positions' contributions never exceeds `D_s(b)`, and, for a walk of at least one step, `D_s(b) - sum c < steps + n` (on an empty band, section 4.1, all three are zero), where `steps` is the walk's step count and `n` the number of positions with liquidity in the band, that is, a nonzero real-valued contribution, even one that rounds down to zero (property M-04). Each step's input is linear in the liquidity active over it, so the real-valued step inputs and the real-valued contributions have the same sum; each ceiling adds under one unit per step and each floor removes under one unit per position. The first inequality, `sum c <= D_s(b)`, is what makes every payout in section 7 solvent; the second bounds the dust of section 7.5.
 
 ## 5. Pricing
 
@@ -166,6 +168,19 @@ Per currency, at all times:
 `collected = claimed + owed + pending + open + dust`
 
 where `collected` is every fee and refund minted to the hook in that currency, including refund parts converted into it from the other side's currency (section 8.3), `pending` is the earnings of existing entries not yet settled (computed by the test oracle), `open` is the current block's `S`, including carried surcharge and redistributed forfeits, and `dust >= 0` is rounding. Forfeits are not collected: they move value from `owed` or `pending` into `open`, so they preserve the identity. The hook's ERC-6909 balance always covers `owed + pending + open` (properties D-01 and D-02).
+
+**Dust bound.** Take one closed block `q` and side `s` with `S > 0` and an exact, nonzero `D`, whether or not it appended an entry (when `w` floors to zero on both sides no entry is appended and all of `S` is dust); call it `e`. In that side's currency: surcharge `S_e > 0`, exact depth `D_e` over `k_e` steps, `n_e` positions with liquidity in the band (section 4.4), `Q = RATE_SCALE`, `w = floor(S_e * Q / D_e)`, and `dust_e = S_e - sum of floor(c_i * w / Q)`. Then:
+
+1. each earning is a floor, so `sum of earnings >= sum c * w / Q - n_e`;
+2. `w > S_e * Q / D_e - 1`, so `sum c * w / Q >= sum c * S_e / D_e - sum c / Q` (equal when `sum c = 0`);
+3. `D_e > 0` means the walk took at least one step, so section 4.4 gives `sum c > D_e - (k_e + n_e)`, and since `S_e > 0`, `sum c * S_e / D_e > S_e - S_e * (k_e + n_e) / D_e`;
+4. and `sum c <= D_e`, so `sum c / Q <= D_e / Q`.
+
+Together, `dust_e < n_e + D_e / Q + S_e * (k_e + n_e) / D_e`. For `D_e < 2^96` this is
+
+`dust_e < n_e + 1 + ceil(S_e * (k_e + n_e) / D_e)`,
+
+and for any `D_e` the `1` becomes `ceil(D_e / 2^96)`. Per currency, summed over every such closed (block, side) pair in that currency, `0 <= dust <= sum over e of (n_e + ceil(D_e / 2^96) + ceil(S_e * (k_e + n_e) / D_e) - 1)` (property D-01). The term `S_e * (k_e + n_e) / D_e` is why dust is not bounded by a count of positions: on a thin side with a large surcharge, the gap of section 4.4 is a large share of `D_e`, and the surcharge on that share stays in the hook. It is never paid out, so it costs solvency nothing.
 
 ## 8. Exit pricing
 
@@ -292,6 +307,7 @@ Errors are custom and named for the broken rule: `NotRegistered`, `DirectInitial
 | Refund, joint share | up | Shares of any split sum to at least `J`, so splitting never lowers the refund (X-06). |
 | Refund conversion | up, at each of its two steps | Against the remover, who chose to withdraw in the other currency. |
 | Decay of `W` | down | Releases withheld credit slightly early. |
+| Band edges `e_bid`, `e_ask` (`_bandEdges`) | down, on `sqrt(1 -/+ x)` (the same floor sqrt in 1e18 fixed point that `stepBound` uses) and on the product with `p_b`; then clamped into `[MIN_SQRT_PRICE + 1, MAX_SQRT_PRICE - 1]`, then capped at `p_b` | At `p_b = 2^96` the bid edge is exactly the price `stepBound` takes its tick from; at any other `p_b` flooring the product widens the bid band by under `1 / e_bid` relative, far below one tick, which the slack in `stepBound` absorbs, and M-03 is checked for every `p_b`, not only `2^96`. The ask side is narrower and fits the same bound. The clamp makes every edge of a non-empty side a valid v4 swap limit (M-06). |
 | Step bound (`stepBound`) | down, on the sqrt and on the tick | Both can only widen the spanned ticks `R`, so the bound errs high and a registered walk always completes (M-03). |
 
 Bunni v2 lost about $8.4M in September 2025 to rounding directions that were safe in isolation and unsafe in combination. The combined property is D-01, checked by every invariant engine.
