@@ -111,7 +111,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - Ghost book of young liquidity: `youngNet`, the young pointer moved at each open, the ghost walk alongside the meter, the FIFO expiry queue with `EXPIRY_PER_OPEN` and permissionless `expire(poolId, n)` (SPEC 8.1, 8.3).
 - Joint share with `cup`, refund currency conversion (SPEC 8.3). Consider adding `waived0` and `waived1` to `ExitPriced` through a SPEC 12 amendment.
 - Handler gains `youngLP`, `spoofer`, `splitSpoofer`, `withdrawer`; `ghost_spoofSaved`, `ghost_jointDiscount`.
-- Unit tests reproducing Appendix B.4, B.6 and B.7 exactly; `test_X06_movedInLotsPayJoint` (many small lots one tick outside the band, a one-tick swap, then exits: total refund at least `J`); `test_X07_backlogOverstatesYhat`; `test_X07_pointerAtTickBoundary`.
+- Unit tests reproducing Appendix B.4, B.6, B.7 and B.8 exactly, including `test_X01_refundCoversChargedDiscount` on the hook (the reference version is in `reference/test_spec_examples.py`); `test_X06_movedInLotsPayJoint` (many small lots one tick outside the band, a one-tick swap, then exits: total refund at least `J`); `test_X07_backlogOverstatesYhat`; `test_X07_pointerAtTickBoundary`.
 - Gas rows: the open with and without young lots (ghost walk plus pointer crossings), a young removal at `k` = 128 and at a short stay, `expire`.
 **Properties.** X-01 to X-07, E-01 to E-04.
 **Gate.** `make gate && FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**' && make diff && make halmos`.

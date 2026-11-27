@@ -52,6 +52,7 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
         with: { version: "${{ env.FOUNDRY_VERSION }}" }
       - run: python3 -I reference/spec_examples.py
+      - run: python3 -I reference/test_spec_examples.py
       - if: hashFiles('test/diff/**') != ''
         run: FOUNDRY_PROFILE=diff forge test --match-path 'test/diff/**' -vv
 

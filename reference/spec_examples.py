@@ -45,12 +45,12 @@ def rate_exact(priced: int, target: int, threshold_bps: int, max_rate_pips: int)
 
 
 def individual_refund(volume: int, priced: int, c_x: int, r: int, target: int, s0: int, rmax: int) -> int:
-    """SPEC 8.3, per-lot term for one block: floor(V * (rate(P - c) - r) / 1e6), unfloored ramp, one floor."""
+    """SPEC 8.3, per-lot term: floor(V * (rate_u(P - c) - r) / 1e6). Counterfactual unfloored, r as stored, one floor."""
     return floor(volume * (rate_exact(max(priced - c_x, 0), target, s0, rmax) - r) / PIPS)
 
 
 def joint_discount(volume: int, priced: int, y_hat: int, r: int, target: int, s0: int, rmax: int) -> int:
-    """SPEC 8.3, joint discount J: floor(V * (rate(max(P - Yhat, 0)) - r) / 1e6), unfloored ramp, one floor."""
+    """SPEC 8.3, joint discount J: floor(V * (rate_u(max(P - Yhat, 0)) - r) / 1e6). r as stored, one floor."""
     return floor(volume * (rate_exact(max(priced - y_hat, 0), target, s0, rmax) - r) / PIPS)
 
 
@@ -151,6 +151,27 @@ def main() -> None:
     owed1 = convert_up(refund0 - taken0, sqrt_p, True)
     waived1 = owed1 - converted1
     print(f"taken {taken0} token0 and {converted1} token1 (to S_ask); waived {waived1} token1")
+
+    print("\n== B.8 Charged rate subtracted as stored (target 100,000; threshold 25%; max 0.75%)")
+    b8 = charged_rate_example()
+    print(f"P {b8['priced']:,}, Yhat {b8['y_hat']}: rate_u(P - Yhat) = {float(b8['rate_u'])} pips, charged r = floor({float(b8['r_u'])}) = {b8['r']} pips")
+    print(f"V {b8['volume']:,}: J {b8['joint']}, discount actually received {b8['received']}; subtracting unfloored r gives {b8['naive']}")
+
+
+def charged_rate_example() -> dict:
+    """SPEC 8.3 and Appendix B.8: rate_u(P - Yhat) = 5.1 pips, unfloored charged rate 0.9 pips, stored r = 0."""
+    target, s0, rmax = 100_000, 2_500, 7_500
+    priced, y_hat, volume = 74_991, 42, 10_000_000
+    r_u = rate_exact(priced, target, s0, rmax)
+    r = rate_pips(priced, target, s0, rmax)
+    rate_u = rate_exact(priced - y_hat, target, s0, rmax)
+    joint = joint_discount(volume, priced, y_hat, r, target, s0, rmax)
+    received = volume * (floor(rate_u) - r) // PIPS
+    naive = floor(volume * (rate_u - r_u) / PIPS)
+    return {
+        "priced": priced, "y_hat": y_hat, "volume": volume, "r_u": r_u, "r": r,
+        "rate_u": rate_u, "joint": joint, "received": received, "naive": naive,
+    }
 
 
 if __name__ == "__main__":
