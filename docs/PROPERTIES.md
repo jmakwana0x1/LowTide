@@ -35,9 +35,9 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 
 | ID | Property | Engines | Test | Phase |
 |---|---|---|---|---|
-| C-01 | A `zeroForOne` swap pays a surcharge if and only if `r_bid > 0`; a `oneForZero` swap if and only if `r_ask > 0`. | I, C | `invariant_C01_onlyShortSidePays` | 3 |
+| C-01 | A `zeroForOne` swap pays a surcharge only if `r_bid > 0`, and a `oneForZero` swap only if `r_ask > 0`; a swap on a side with a positive rate always pays one unless its fee is waived under C-04. | I, C | `invariant_C01_onlyShortSidePays` | 3 |
 | C-02 | An exact-input swapper pays exactly `A` and the pool receives `A - fee`; an exact-output swapper receives exactly `amountSpecified` and pays `N + fee`. | U, F | `testFuzz_C02_exactInAmounts`, `testFuzz_C02_exactOutAmounts` | 3 |
-| C-03 | The hook's ERC-6909 balance rises by exactly the fee on each surcharged swap and by exactly the refund on each young exit. | U, I | `invariant_C03_custodyMatchesLedger` | 3 |
+| C-03 | The hook's ERC-6909 balance rises by exactly the fee on each surcharged swap and by exactly the refund on each young exit; `S_s` gains exactly each fee, and while the ring is active the ring record's `V_s` gains exactly each swap's net input `N`, surcharged or not (SPEC 6.3). | U, I | `invariant_C03_custodyMatchesLedger` | 3 |
 | C-04 | When the fee would consume the whole input it is waived, and the swap succeeds. | F | `testFuzz_C04_dustWaived` | 3 |
 | C-05 | Any swap the bare pool would accept succeeds through the hook; the handler fails the run on any revert originating in the hook. | I, C | `invariant_C05_noHookReverts` | 3 |
 
