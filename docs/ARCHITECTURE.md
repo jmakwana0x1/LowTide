@@ -53,8 +53,8 @@ Per pool, keyed by `PoolId`:
 | Item | Shape | Written | Read |
 |---|---|---|---|
 | `config` | `PoolConfig` (3 slots) | `createPool` | every open |
-| `open` | `OpenState` (about 6 slots) | open, swaps | swaps, LP callbacks |
-| `withheld` | `{uint128 bid, uint128 ask, uint64 lastBlock}` | aged removals, open | open |
+| `open` | `OpenState` (5 slots) | open, swaps | swaps, LP callbacks |
+| `withheld` | `{uint128 bid, uint128 ask, uint64 lastBlock}` | aged removals only (SPEC 5.2: the open never writes it back) | open |
 | `ring[256]` | `BlockRecord` (4 slots: `uint48` block, safe for about 8.9 million years of 1-second blocks, `uint160` `p_b`, `uint40` entry index and `uint8` flags; then `P`, `V` and `Yhat` as `uint128` pairs per side) | open and swaps while young lots exist | exit pricing |
 | `youngNet[tick]` | `int128` ghost book of young liquidity (SPEC 8.1) | adds, removals, expiries | open (pointer move and ghost walk) |
 | `youngPointer` | `{int24 tick, uint160 sqrtPriceX96, uint128 active}` young liquidity active at the last open's `slot0` tick | open, adds, removals, expiries | open |

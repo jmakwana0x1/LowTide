@@ -4,7 +4,14 @@ pragma solidity 0.8.26;
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 
-import {ConfigField, DeclineReason, PoolConfig, Side} from "../types/LowtideTypes.sol";
+import {
+    BlockRecord,
+    ConfigField,
+    DeclineReason,
+    OpenState,
+    PoolConfig,
+    Side
+} from "../types/LowtideTypes.sol";
 
 /// @title ILowtide
 /// @notice External API of the LOWTIDE hook: pool registration, views, and every event and error of SPEC 12.
@@ -138,4 +145,27 @@ interface ILowtide {
     /// @param poolId The v4 pool id.
     /// @return cfg The stored config; all zero when the pool is not registered.
     function configOf(PoolId poolId) external view returns (PoolConfig memory cfg);
+
+    /// @notice Returns the measurement and prices stored at the pool's latest open (SPEC 3 step 6).
+    /// @dev Every swap in `state.blockNumber` is priced at `state.rateBid` or `state.rateAsk` (property R-03).
+    /// @param poolId The v4 pool id.
+    /// @return state The latest open; all zero before the pool's first open.
+    function openOf(PoolId poolId) external view returns (OpenState memory state);
+
+    /// @notice Returns the ring record of a block, kept while young lots exist (SPEC 3 step 6).
+    /// @param poolId The v4 pool id.
+    /// @param blockNumber The block asked for, in blocks.
+    /// @return record The record; all zero when the ring slot holds no record for `blockNumber`.
+    function blockRecordOf(PoolId poolId, uint256 blockNumber)
+        external
+        view
+        returns (BlockRecord memory record);
+
+    /// @notice Returns the stored withheld depth and its rebase block (SPEC 5.2).
+    /// @dev The stored values are `W0` at `lastBlock`; the value an open reads is their decay to its block.
+    /// @param poolId The v4 pool id.
+    /// @return w0Bid Stored `W0` on the bid side, in token0.
+    /// @return w0Ask Stored `W0` on the ask side, in token1.
+    /// @return lastBlock Block `b0` of the last write, in blocks.
+    function withheldOf(PoolId poolId) external view returns (uint256 w0Bid, uint256 w0Ask, uint256 lastBlock);
 }

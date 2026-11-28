@@ -83,3 +83,83 @@ struct PoolConfig {
     uint128 targetAsk;
     address curator;
 }
+
+/// @dev `OpenState.flags` and `BlockRecord.flags` bit: the bid walk reached the bid edge, so `D_bid` is exact.
+uint8 constant FLAG_EXACT_BID = 1;
+/// @dev Flags bit: the ask walk reached the ask edge, so `D_ask` is exact.
+uint8 constant FLAG_EXACT_ASK = 2;
+/// @dev Flags bit: the bid walk stopped early at the depth target, which proves `r_bid = 0` (M-07).
+uint8 constant FLAG_PROVEN_BID = 4;
+/// @dev Flags bit: the ask walk stopped early at the depth target, which proves `r_ask = 0` (M-07).
+uint8 constant FLAG_PROVEN_ASK = 8;
+
+/// @dev `BlockRecord.entryIndex` of a block that has no entry (SPEC 3 step 6, `entryIndex = none`).
+uint40 constant NO_ENTRY = type(uint40).max;
+
+/// @notice The measurement and prices of a pool's current block, written once by `_openBlock` (SPEC 3 step 6).
+/// @dev Five slots. Slot 0 holds everything a later swap in the block reads (`blockNumber`, both rates), so the
+///      swap path after the open costs one warm read. Depths fit in `uint128` because the meter's replayed input
+///      is at most `2^128 - 1` (`BandMeter.UNBOUNDED_IN`). Priced depth is stored saturated at `2^128 - 1`;
+///      every target is below `2^128`, so saturation never changes a rate.
+/// @param blockNumber Block `b` this open belongs to, in blocks. Zero before the pool's first open.
+/// @param rateBid `r_bid(b)`, in pips.
+/// @param rateAsk `r_ask(b)`, in pips.
+/// @param flags `FLAG_EXACT_*` and `FLAG_PROVEN_*` bits.
+/// @param sqrtPriceX96 Open price `p_b`, as sqrtPriceX96.
+/// @param depthBid `D_bid(b)`, in token0; a lower bound when `FLAG_PROVEN_BID` is set.
+/// @param depthAsk `D_ask(b)`, in token1; a lower bound when `FLAG_PROVEN_ASK` is set.
+/// @param pricedBid `P_bid(b) = D_bid + W_bid`, in token0, saturated.
+/// @param pricedAsk `P_ask(b) = D_ask + W_ask`, in token1, saturated.
+/// @param surchargeBid `S_bid(b)`, surcharge collected this block, in token0. Written from Phase 3.
+/// @param surchargeAsk `S_ask(b)`, surcharge collected this block, in token1. Written from Phase 3.
+struct OpenState {
+    uint48 blockNumber;
+    uint24 rateBid;
+    uint24 rateAsk;
+    uint8 flags;
+    uint160 sqrtPriceX96;
+    uint128 depthBid;
+    uint128 depthAsk;
+    uint128 pricedBid;
+    uint128 pricedAsk;
+    uint128 surchargeBid;
+    uint128 surchargeAsk;
+}
+
+/// @notice The ring record of one block, kept while young lots exist, for exit pricing (SPEC 3 step 6, 8.3).
+/// @dev Four slots at ring slot `b % RING_SIZE`: the header packs exactly 256 bits; then `P`, `V` and `Yhat` as
+///      `uint128` pairs. `V` is written by swaps from Phase 3, `Yhat` by the ghost walk from Phase 5.
+/// @param blockNumber Block `b`, in blocks. A slot whose block differs from the one asked for is stale.
+/// @param sqrtPriceX96 Open price `p_b`, as sqrtPriceX96.
+/// @param entryIndex Index of the block's entry, or `NO_ENTRY`.
+/// @param flags `FLAG_EXACT_*` and `FLAG_PROVEN_*` bits, as in `OpenState`.
+/// @param pricedBid `P_bid(b)`, in token0, saturated.
+/// @param pricedAsk `P_ask(b)`, in token1, saturated.
+/// @param volumeBid `V_bid(b)`, net surcharged input on the bid side, in token0.
+/// @param volumeAsk `V_ask(b)`, net surcharged input on the ask side, in token1.
+/// @param youngBid `Yhat_bid(b)`, the ghost book's bid band depth, in token0.
+/// @param youngAsk `Yhat_ask(b)`, the ghost book's ask band depth, in token1.
+struct BlockRecord {
+    uint48 blockNumber;
+    uint160 sqrtPriceX96;
+    uint40 entryIndex;
+    uint8 flags;
+    uint128 pricedBid;
+    uint128 pricedAsk;
+    uint128 volumeBid;
+    uint128 volumeAsk;
+    uint128 youngBid;
+    uint128 youngAsk;
+}
+
+/// @notice Withheld depth of a pool, stored as `(W0, b0)` per side (SPEC 5.2).
+/// @dev Two slots. Both sides rebase at the same aged removal, so they share `lastBlock`. Saturates at
+///      `2^128 - 1` rather than reverting, so an aged removal can never be blocked by accrual.
+/// @param bid `W0` on the bid side, in token0.
+/// @param ask `W0` on the ask side, in token1.
+/// @param lastBlock Block `b0` of the last write, in blocks.
+struct WithheldState {
+    uint128 bid;
+    uint128 ask;
+    uint64 lastBlock;
+}

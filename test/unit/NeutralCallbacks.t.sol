@@ -9,7 +9,8 @@ import {LowtideFixture} from "../utils/LowtideFixture.sol";
 
 /// @title NeutralCallbacksTest
 /// @notice Property S-01, end to end: every flag that is set has a callback the PoolManager accepts, and in
-///         Phase 0 each one is neutral, so a hooked pool behaves exactly like the same pool without a hook.
+///         Phases 0 to 2 each one returns a neutral delta, so a hooked pool behaves exactly like the same pool
+///         without a hook. The open (Phase 2) only reads and writes hook storage.
 /// @dev Threat T-16: a bit set without its callback reverts; a wrong selector or a nonzero return delta moves
 ///      value. Address validation alone cannot catch either, so this drives every set callback through the
 ///      real PoolManager and PositionManager.
