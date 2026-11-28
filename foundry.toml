@@ -16,6 +16,7 @@ optimizer = true
 optimizer_runs = 10_000
 bytecode_hash = "none"
 ffi = false                       # mutation testing rejects ffi; differential tests use profile.diff
+threads = 4                       # caps parallel test threads so a 4 GB WSL machine stays within memory
 fs_permissions = [{ access = "read", path = "./reference" }]
 
 [fuzz]
