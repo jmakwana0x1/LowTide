@@ -8,6 +8,7 @@ Independent implementations of the LOWTIDE mechanism in exact integer and ration
 | `prior_art_scan.py` | Scans the UHI directory export for each "what is new" claim. Present now. | done |
 | `depth_reference.py` | Band depth by tick walk from the concentrated-liquidity specification, ported from KEEL `sim/depth_reference.py`. | P1 |
 | `ffi_walk.py`, `ffi_contribution.py` | `vm.ffi` entrypoints: ABI-encoded book in, ABI-encoded depth or contribution out. | P1 |
+| `ffi_band.py` | `vm.ffi` entrypoint: band edges (SPEC 1) and `stepBound` (SPEC 2.3) from `depth_reference.py`. | P1 |
 | `lowtide_reference.py` | Entries, segments, earnings, forfeits, refunds and receipts, recomputed from an event log. | P4, P5 |
 | `ffi_ledger.py` | `vm.ffi` entrypoint for the ledger reference. | P4 |
 | `tools/make_report.py` | Builds `docs/summary.json` and the README report tables. | P8 |

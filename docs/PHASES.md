@@ -57,8 +57,8 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - `reference/depth_reference.py`, `reference/ffi_walk.py`, `reference/ffi_contribution.py` ported from KEEL.
 - `test/diff/`, `test/symbolic/BandSymbolic.t.sol`, `test/utils/Books.sol`.
 - A differential fuzz of `stepBound` against the Python reference over the whole registered domain (`bandBps` 50 to 1,000, spacing 1 to 32,767), and an M-03 run at spacing 7 and 2% with a tick initialized at every multiple of the spacing (P0 security review).
-**Properties.** M-01 to M-06, S-04 for the meter and closed-form sites.
-**Gate.** `make gate && make diff && make halmos`.
+**Properties.** M-01 to M-06, S-04 for the meter and closed-form sites. M-01 runs U and F here, its K engine moved to P6; M-03 runs F and X here, its H engine moved to P6. The Halmos checks run on narrowed domains (32-bit or 16-bit price offsets, 16-bit liquidity), each paired with a full-domain fuzz or diff test; `test/symbolic/BandSymbolic.t.sol` states each domain. S-04's meter site ("Depth") is F only: a Halmos check over PoolManager state is out of scope.
+**Gate.** `make gate && make diff && make halmos`. `make halmos` also runs `LedgerModel`, which lands in P6; P1 runs its first line, `--match-contract Symbolic`.
 **Commit.** `p1: band meter, closed form, differential and symbolic proofs`.
 
 ## P2: The open and pricing (Sat 28 Nov, afternoon)
@@ -126,7 +126,9 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - `make mutate` at or above 85% killed, with `docs/MUTATION.md` triaging every survivor.
 - `docs/STATIC_ANALYSIS.md` triaging Slither and Aderyn; remove `continue-on-error` from the CI `static` job.
 - `v4-security-reviewer` subagent run against `docs/THREAT_MODEL.md`; every finding fixed or recorded.
-**Properties.** G-02; every C, D, X, E invariant also green on Echidna and Medusa.
+- `test/fork/MainnetBooks.t.sol`: M-01's `K` engine, `testDiff_M01_meterEqualsPoolSwap` on real books from the KEEL corpus pool list when `MAINNET_RPC_URL` is set (TESTING 4.6). Moved here from P1, where only the U and F engines of M-01 run, so no locally skipping test lands on `main`.
+- `check_M03_stepBoundCoversBand` in `test/symbolic/BandSymbolic.t.sol`: M-03's Halmos engine, run with `--solver-timeout-assertion 0` on a machine with at least 8 GB. Open since P1, where `getTickAtSqrtPrice` on a symbolic price exceeded the 60 s budget on a 4 GB machine; the lemma is fuzzed over the whole domain meanwhile (`testFuzz_M03_edgesWithinStepBound`).
+**Properties.** G-02, M-01 (K), M-03 (H); every C, D, X, E invariant also green on Echidna and Medusa.
 **Gate.** `make fuzz-all && make halmos && make mutate && make static`.
 **Commit.** `p6: multi-engine properties, mutation and static triage`.
 

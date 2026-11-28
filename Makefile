@@ -25,8 +25,8 @@ build: ## Compile with sizes
 fmt: ## Format and check
 	forge fmt && forge fmt --check
 
-test: ## Default suite: unit, fuzz, short invariants
-	forge test
+test: ## Default suite: unit, fuzz, short invariants (differential and fork suites need their own profiles)
+	forge test --no-match-path 'test/{diff,fork}/**'
 
 test-fast: ## Unit and fuzz only (used by the Stop hook)
 	forge test --no-match-path 'test/{invariant,recon,diff,fork}/**'
@@ -54,7 +54,7 @@ fuzz-all: invariant echidna medusa ## Every stateful engine on the same properti
 
 mutate: ## Native mutation testing; writes reports/mutation.json
 	mkdir -p reports
-	forge test --mutate $(SRC_MUTATE) --mutation-jobs 0 --json > reports/mutation.json
+	forge test --no-match-path 'test/{diff,fork}/**' --mutate $(SRC_MUTATE) --mutation-jobs 0 --json > reports/mutation.json
 
 coverage: ## Line and branch coverage
 	forge coverage --report lcov --report summary

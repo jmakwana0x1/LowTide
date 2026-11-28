@@ -7,9 +7,10 @@ import {FixedPointMathLib} from "solady/utils/FixedPointMathLib.sol";
 import {BPS} from "../types/LowtideTypes.sol";
 
 /// @title BandEdges
-/// @notice Geometry of the measurement band: how many walk steps a band of half-width `x` can need (SPEC 2.3).
-/// @dev Phase 0 holds only `stepBound`, which `createPool` needs. Phase 1 adds `_bandEdges` and the sqrt
-///      constants here, so one library supplies the band to the meter, the closed form and every test (M-06).
+/// @notice Geometry of the measurement band: where its edges sit (SPEC 1) and how many walk steps it can need
+///         (SPEC 2.3).
+/// @dev One library supplies the band to the meter, the closed form, every test and, through the differential
+///      suite, the reference (property M-06).
 library BandEdges {
     /// @notice Scale of `sqrt((BPS -/+ x) * SQRT_INPUT_SCALE)`: the result is `sqrt(1 -/+ x)` in 1e18 fixed point.
     /// @dev (1e18)^2 / BPS = 1e32, so sqrt((BPS - x) * 1e32) = sqrt(1 - x/BPS) * 1e18.
@@ -17,6 +18,40 @@ library BandEdges {
 
     /// @notice One in 1e18 fixed point, the scale of `sqrt(1 -/+ x)`.
     uint256 internal constant WAD = 1e18;
+
+    /// @notice Lowest sqrt price a v4 swap accepts as a limit, as sqrtPriceX96 (SPEC 1).
+    /// @dev `Pool.swap` requires a zeroForOne limit strictly above `MIN_SQRT_PRICE`.
+    uint160 internal constant MIN_EDGE = TickMath.MIN_SQRT_PRICE + 1;
+
+    /// @notice Highest sqrt price a v4 swap accepts as a limit, as sqrtPriceX96 (SPEC 1).
+    /// @dev `Pool.swap` requires a oneForZero limit strictly below `MAX_SQRT_PRICE`.
+    uint160 internal constant MAX_EDGE = TickMath.MAX_SQRT_PRICE - 1;
+
+    /// @notice The bid and ask edges of the band around an open price.
+    /// @dev SPEC 1 "Band" and SPEC 13 "Band edges". `e = floor(p * floor(sqrt(1 -/+ x)))`, clamped into
+    ///      `[MIN_EDGE, MAX_EDGE]`, then capped at `p`, so `eBid <= p <= eAsk` always, and both are strict on
+    ///      `p` in `[MIN_SQRT_PRICE + 2, MAX_SQRT_PRICE - 2]` (property M-06). The only source of band edges.
+    /// @param p Open price `p_b`, as sqrtPriceX96. Any value `initialize` accepts.
+    /// @param bandBps Half-width `x` of the band, in basis points. Caller guarantees `0 < bandBps < BPS`.
+    /// @return eBid Bid edge `e_bid`, as sqrtPriceX96.
+    /// @return eAsk Ask edge `e_ask`, as sqrtPriceX96.
+    function _bandEdges(uint160 p, uint16 bandBps) internal pure returns (uint160 eBid, uint160 eAsk) {
+        // Rounds down (SPEC 13, "Band edges"): floor sqrt, the same one `stepBound` takes.
+        uint256 fBid = FixedPointMathLib.sqrt((BPS - bandBps) * SQRT_INPUT_SCALE);
+        uint256 fAsk = FixedPointMathLib.sqrt((BPS + bandBps) * SQRT_INPUT_SCALE);
+        // Rounds down (SPEC 13, "Band edges"): floor of the product. p < 2^160 and f < 2^61, so neither product
+        // overflows.
+        uint256 rawBid = uint256(p) * fBid / WAD;
+        uint256 rawAsk = uint256(p) * fAsk / WAD;
+        // Clamp into the swap-limit domain, then cap at p (SPEC 1). Both casts are safe: each value is bounded
+        // by MAX_EDGE or by p, both below 2^160.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        eBid = rawBid < MIN_EDGE ? MIN_EDGE : uint160(rawBid);
+        if (eBid > p) eBid = p;
+        // forge-lint: disable-next-line(unsafe-typecast)
+        eAsk = rawAsk > MAX_EDGE ? MAX_EDGE : uint160(rawAsk);
+        if (eAsk < p) eAsk = p;
+    }
 
     /// @notice Number of walk steps that a band of half-width `xBps` can need on any book, for this tick spacing.
     /// @dev Ported unchanged from KEEL `MandateLib.stepBound` (commit c9a5533); KEEL took `sqrt` from solmate,

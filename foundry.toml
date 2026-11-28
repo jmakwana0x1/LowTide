@@ -21,7 +21,9 @@ fs_permissions = [{ access = "read", path = "./reference" }]
 [fuzz]
 runs = 1_000
 max_test_rejects = 65_536
-corpus_dir = "cache/fuzz-corpus"
+# No fuzz `corpus_dir`: on Foundry 1.8.3 corpus mode runs extra workers per fuzz test, and with tests also
+# running in parallel the P1 PositionManager-heavy fuzz suite stalls (BandMeter.t.sol passed in 3 s without
+# it and did not finish in 10 min with it). The invariant corpus below is unaffected.
 
 [invariant]
 runs = 256
