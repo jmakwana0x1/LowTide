@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.3, 2026-11-28. Status: normative.
+Version 1.1.4, 2026-11-28. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -91,7 +91,7 @@ Port KEEL `DepthLib.walk` (commit `c9a5533`) with its step accounting, its `anch
 
 ### 4.3 Decline, never guess
 
-If a walk reports `anchorMismatch`, `exhausted` or `capped`, the side's rate for the block is zero, its depth is marked inexact, and the hook emits `MeasurementDeclined(poolId, side, reason)`. No price is ever computed from a partial walk. `capped` is unreachable for registered pools (section 2.3); the branch stays as defense in depth, and property M-03 shows it cannot fire on any registered configuration.
+If a walk reports `anchorMismatch`, `exhausted` or `capped`, the side's rate for the block is zero, its depth is marked inexact, and the hook emits `MeasurementDeclined(poolId, side, reason)`. No price is ever computed from a partial walk (property M-08). `capped` is unreachable for registered pools (section 2.3); the branch stays as defense in depth, and property M-03 shows it cannot fire on any registered configuration. `anchorMismatch` cannot arise from state the PoolManager builds through its own operations, because v4-core keeps active liquidity equal to the net liquidity of the positions in range, so no crossing can drive it below zero; M-08 reaches the branch by overwriting a real pool's stored active liquidity in a test. `exhausted` is reachable on a registered pool: near `MIN_SQRT_PRICE`, liquidity below the price that cost little token1 to mint can need more than `2^128 - 1` token0 to cross the bid band, and M-08 builds such a book. The PoolManager could not execute that swap either, since its amounts are `int128`.
 
 ### 4.4 Contribution, closed form
 

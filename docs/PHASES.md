@@ -73,7 +73,8 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - Ring records and `youngUntil` plumbing (written, not yet consumed). The ring record reserves its fourth slot for `Yhat_bid` and `Yhat_ask` (SPEC 3 step 6), filled in P5.
 - `test/gas/OpenGas.t.sol`: first call on a healthy pool, first call on a short pool, later swap in the same block.
 - Unit test reproducing Appendix B.1 and B.5 exactly.
-**Properties.** M-07, R-01 to R-03, R-06, R-07, G-01 for these paths. R-03 and R-07 run U and I here; their C engine moved to P6 with `test/recon/`. R-04 and R-05 moved to P5, which owns lots and `W` accrual on removals; P2 ships the accrual and decay math in `Withheld.sol` and checks B.5 at library level. The block close and the carry-forward of `S` (SPEC 3 step 1) are P4's "Block close"; P2 stores `S = 0` at each open.
+- `test/unit/Decline.t.sol`: `MeasurementDeclined` wired through `_openBlock` (SPEC 4.3). `exhausted` on a real book near `MIN_SQRT_PRICE`; `anchorMismatch` on a real pool whose stored active liquidity the test overwrites, since the PoolManager never builds such state itself.
+**Properties.** M-07, M-08, R-01 to R-03, R-06, R-07, G-01 for these paths. R-03 and R-07 run U and I here; their C engine moved to P6 with `test/recon/`. R-04 and R-05 moved to P5, which owns lots and `W` accrual on removals; P2 ships the accrual and decay math in `Withheld.sol` and checks B.5 at library level. The block close and the carry-forward of `S` (SPEC 3 step 1) are P4's "Block close"; P2 stores `S = 0` at each open.
 **Gate.** `make gate && make halmos && make gas`.
 **Commit.** `p2: block open, withheld depth and rate curve`.
 
