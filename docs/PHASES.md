@@ -49,6 +49,8 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 
 ## P1: The meter (Sat 28 Nov, morning)
 
+**Status:** done (d1525a4)
+
 **Goal.** Exact band depth, proven equal to the pool and to an independent reference.
 **Spec.** 4.
 **Deliverables.**
