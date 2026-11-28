@@ -1,5 +1,7 @@
 # LOWTIDE
 
+[![ci](https://github.com/jmakwana0x1/LowTide/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jmakwana0x1/LowTide/actions/workflows/ci.yml)
+
 A Uniswap v4 hook for the UHI11 Hookathon (theme: Active Management and Curated Liquidity).
 
 At the first hook call of each block, LOWTIDE measures the exact executable depth within 2% of the block-open price. When a side's depth is short of a curator's target, swaps that consume that side pay a surcharge. Each block's surcharge goes to the liquidity present at that block's open, pro rata to its exact contribution. Young exits pay back the discount they created, and every position keeps a receipt that other contracts can read.

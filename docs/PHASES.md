@@ -27,6 +27,8 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 6. Ask the `spec-guardian` subagent to review the diff against the spec. Resolve every finding.
 7. Commit with the message given on the card. One phase, one commit, plus fix-ups.
 
+A gate passes when `make gate` is green locally and every CI job is green on the phase commit. CI is the heavy runner: `make halmos`, deep invariants, `make diff` and `make mutate` run there, not on the 4 GB development machine. Locally, run only `make gate`, `make gas` and the tests in hand (`forge test --match-test <name>`), one suite at a time; after each push, follow the run with `gh run watch`, or `gh run view --log-failed` if it fails.
+
 ---
 
 ## P0: Scaffold (Fri 27 Nov, evening)
@@ -44,7 +46,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - `test/utils/LowtideFixture.sol`: PoolManager, PositionManager, tokens, hook deployed at a mined address.
 - `.github/workflows/ci.yml` running.
 **Properties.** S-01, S-02.
-**Gate.** `make gate`, CI `fast` job green.
+**Gate.** Locally `make gate`; every CI job green on the phase commit.
 **Commit.** `p0: scaffold, permissions and pool binding`.
 
 ## P1: The meter (Sat 28 Nov, morning)
@@ -60,7 +62,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - `test/diff/`, `test/symbolic/BandSymbolic.t.sol`, `test/utils/Books.sol`.
 - A differential fuzz of `stepBound` against the Python reference over the whole registered domain (`bandBps` 50 to 1,000, spacing 1 to 32,767), and an M-03 run at spacing 7 and 2% with a tick initialized at every multiple of the spacing (P0 security review).
 **Properties.** M-01 to M-06, S-04 for the meter and closed-form sites. M-01 runs U and F here, its K engine moved to P6; M-03 runs F and X here, its H engine moved to P6. The Halmos checks run on narrowed domains (32-bit or 16-bit price offsets, 16-bit liquidity), each paired with a full-domain fuzz or diff test; `test/symbolic/BandSymbolic.t.sol` states each domain. S-04's meter site ("Depth") is F only: a Halmos check over PoolManager state is out of scope.
-**Gate.** `make gate && make diff && make halmos`. `make halmos` also runs `LedgerModel`, which lands in P6; P1 runs its first line, `--match-contract Symbolic`.
+**Gate.** Locally `make gate`; every CI job green on the phase commit, including `differential` (`make diff`) and `symbolic (halmos)` (`make halmos`, the Symbolic checks; `LedgerModel` lands in P6).
 **Commit.** `p1: band meter, closed form, differential and symbolic proofs`.
 
 ## P2: The open and pricing (Sat 28 Nov, afternoon)
@@ -75,7 +77,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - Unit test reproducing Appendix B.1 and B.5 exactly.
 - `test/unit/Decline.t.sol`: `MeasurementDeclined` wired through `_openBlock` (SPEC 4.3). `exhausted` on a real book near `MIN_SQRT_PRICE`; `anchorMismatch` on a real pool whose stored active liquidity the test overwrites, since the PoolManager never builds such state itself.
 **Properties.** M-07, M-08, R-01 to R-03, R-06, R-07, G-01 for these paths. R-03 and R-07 run U and I here; their C engine moved to P6 with `test/recon/`. R-04 and R-05 moved to P5, which owns lots and `W` accrual on removals; P2 ships the accrual and decay math in `Withheld.sol` and checks B.5 at library level. The block close and the carry-forward of `S` (SPEC 3 step 1) are P4's "Block close"; P2 stores `S = 0` at each open.
-**Gate.** `make gate && make halmos && make gas`.
+**Gate.** Locally `make gate && make gas`; every CI job green on the phase commit, including `symbolic (halmos)` (`make halmos`) and `gas snapshots` (`forge snapshot --check`, so the snapshots are committed).
 **Commit.** `p2: block open, withheld depth and rate curve`.
 
 ## P3: Collection (Sun 29 Nov)
@@ -87,7 +89,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - `test/invariant/LowtideHandler.sol` first version: traders, clock, LPs without exits; revert classifier.
 - Unit test reproducing Appendix B.2 exactly.
 **Properties.** C-01 to C-05.
-**Gate.** `make gate && make invariant && make gas`.
+**Gate.** Locally `make gate && make gas`; every CI job green on the phase commit, including `deep invariants` and `gas snapshots`.
 **Commit.** `p3: directional surcharge through return deltas`.
 
 ## P4: Distribution (Mon 30 Nov)
@@ -100,7 +102,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - Handler gains `agedLP`, `jit`, `settler`; `afterInvariant` checks D-01, D-02, D-05.
 - Unit test reproducing Appendix B.3 exactly.
 **Properties.** D-01 to D-07, S-03, S-05.
-**Gate.** `make gate && FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**' && make diff`.
+**Gate.** Locally `make gate`; every CI job green on the phase commit, including `deep invariants` (`FOUNDRY_PROFILE=ci` on `test/invariant/**`) and `differential` (`make diff`).
 **Commit.** `p4: entry list, paged settlement and claims`.
 
 ## P5: Exit pricing and receipts (Tue 1 Dec, morning)
@@ -117,7 +119,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - Unit tests reproducing Appendix B.4, B.6, B.7 and B.8 exactly, including `test_X01_refundCoversChargedDiscount` on the hook (the reference version is in `reference/test_spec_examples.py`); `test_X06_movedInLotsPayJoint` (many small lots one tick outside the band, a one-tick swap, then exits: total refund at least `J`); `test_X07_backlogOverstatesYhat`; `test_X07_pointerAtTickBoundary`.
 - Gas rows: the open with and without young lots (ghost walk plus pointer crossings), a young removal at `k` = 128 and at a short stay, `expire`.
 **Properties.** X-01 to X-07, E-01 to E-04, R-04 and R-05 (moved from P2: they need the lots and the aged-removal `W` accrual this card wires).
-**Gate.** `make gate && FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**' && make diff && make halmos`.
+**Gate.** Locally `make gate`; every CI job green on the phase commit, including `deep invariants`, `differential` and `symbolic (halmos)`.
 **Commit.** `p5: counterfactual exit pricing, receipts and gated incentives`.
 
 ## P6: Hardening (Tue 1 Dec, afternoon; parallel with P7)
@@ -132,7 +134,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - `test/fork/MainnetBooks.t.sol`: M-01's `K` engine, `testDiff_M01_meterEqualsPoolSwap` on real books from the KEEL corpus pool list when `MAINNET_RPC_URL` is set (TESTING 4.6). Moved here from P1, where only the U and F engines of M-01 run, so no locally skipping test lands on `main`.
 - `check_M03_stepBoundCoversBand` in `test/symbolic/BandSymbolic.t.sol`: M-03's Halmos engine, run with `--solver-timeout-assertion 0` on a machine with at least 8 GB. Open since P1, where `getTickAtSqrtPrice` on a symbolic price exceeded the 60 s budget on a 4 GB machine; the lemma is fuzzed over the whole domain meanwhile (`testFuzz_M03_edgesWithinStepBound`).
 **Properties.** G-02, M-01 (K), M-03 (H), R-03 (C), R-07 (C); every C, D, X, E invariant also green on Echidna and Medusa.
-**Gate.** `make fuzz-all && make halmos-all && make mutate && make static`.
+**Gate.** Locally `make gate`; every CI job green on the phase commit, with the `halmos` job on `make halmos-all`, and a `workflow_dispatch` run green on `echidna and medusa` (`make fuzz-all`), `mutation testing` (`make mutate`) and `static analysis` without `continue-on-error`.
 **Commit.** `p6: multi-engine properties, mutation and static triage`.
 
 ## P7: Deployment, demo and backtest (Tue 1 Dec, afternoon to night; parallel with P6)
