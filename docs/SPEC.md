@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.4, 2026-11-28. Status: normative.
+Version 1.1.5, 2026-11-28. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -73,7 +73,7 @@ LOWTIDE is a Uniswap v4 hook that makes executable depth the unit of both price 
 3. **Read withheld depth** at block `b` (section 5.2). The open reads the decayed value; it never writes it back.
 4. **Measure both sides** (section 4). The walk is `FULL` when the ring is active (some lot is younger than `k`, section 8) and `EARLY_STOP` otherwise. An early-stop walk ends as soon as accumulated depth reaches `T_s * (1 - s0) - W_s`, which proves the rate is zero without walking the rest of the band. Before measuring, the open expires up to `EXPIRY_PER_OPEN` matured lots and moves the young pointer to `p_b`; a `FULL` walk also walks the ghost book of young liquidity alongside the pool and yields `Yhat_s(b)` (section 8.3).
 5. **Price both sides** (section 5.3). A declined measurement (section 4.3) prices its side at zero.
-6. **Store the open**: `{block, p_b, D_bid, D_ask, exactness flags, P_bid, P_ask, r_bid, r_ask, S_bid, S_ask}`, and, when the ring is active, a ring record `{block, p_b, exactness flags, entryIndex = none, P_bid, P_ask, V_bid = 0, V_ask = 0, Yhat_bid, Yhat_ask}` at slot `b % RING_SIZE`, where `Yhat_s` is the ghost book's band depth at this open (section 8.3).
+6. **Store the open**: `{block, p_b, D_bid, D_ask, flags, P_bid, P_ask, r_bid, r_ask, S_bid, S_ask}`, and, when the ring is active, a ring record `{block, p_b, exactness flags, entryIndex = none, P_bid, P_ask, V_bid = 0, V_ask = 0, Yhat_bid, Yhat_ask}` at slot `b % RING_SIZE`, where `Yhat_s` is the ghost book's band depth at this open (section 8.3). Per side the flags say `exact` (the walk reached the band edge, so `D_s` is the band depth), `proven` (an early-stop walk reached its target, so `D_s` is a lower bound and the rate is zero, M-07) or neither (declined, section 4.3). Priced depths are stored saturated at `2^128 - 1`; every target is below `2^128`, so saturation never changes `r`, and exit pricing (section 8.3) reads a saturated `P` only on sides whose rate was zero.
 
 The cache lives in storage keyed by block number. Transient storage resets per transaction, so it cannot carry a per-block measurement.
 
@@ -91,7 +91,7 @@ Port KEEL `DepthLib.walk` (commit `c9a5533`) with its step accounting, its `anch
 
 ### 4.3 Decline, never guess
 
-If a walk reports `anchorMismatch`, `exhausted` or `capped`, the side's rate for the block is zero, its depth is marked inexact, and the hook emits `MeasurementDeclined(poolId, side, reason)`. No price is ever computed from a partial walk (property M-08). `capped` is unreachable for registered pools (section 2.3); the branch stays as defense in depth, and property M-03 shows it cannot fire on any registered configuration. `anchorMismatch` cannot arise from state the PoolManager builds through its own operations, because v4-core keeps active liquidity equal to the net liquidity of the positions in range, so no crossing can drive it below zero; M-08 reaches the branch by overwriting a real pool's stored active liquidity in a test. `exhausted` is reachable on a registered pool: near `MIN_SQRT_PRICE`, liquidity below the price that cost little token1 to mint can need more than `2^128 - 1` token0 to cross the bid band, and M-08 builds such a book. The PoolManager could not execute that swap either, since its amounts are `int128`.
+If a walk reports `anchorMismatch`, `exhausted` or `capped`, the side's rate for the block is zero, it carries neither flag, its stored `D` and `P` are zero rather than values from the partial walk, and the hook emits `MeasurementDeclined(poolId, side, reason)`. No price is ever computed from a partial walk (property M-08). `capped` is unreachable for registered pools (section 2.3); the branch stays as defense in depth, and property M-03 shows it cannot fire on any registered configuration. `anchorMismatch` cannot arise from state the PoolManager builds through its own operations, because v4-core keeps active liquidity equal to the net liquidity of the positions in range, so no crossing can drive it below zero; M-08 reaches the branch by overwriting a real pool's stored active liquidity in a test. `exhausted` is reachable on a registered pool: near `MIN_SQRT_PRICE`, liquidity below the price that cost little token1 to mint can need more than `2^128 - 1` token0 to cross the bid band, and M-08 builds such a book. The PoolManager could not execute that swap either, since its amounts are `int128`.
 
 ### 4.4 Contribution, closed form
 
@@ -107,9 +107,9 @@ When aged liquidity `x` leaves a position at block `b`, `W_s += c(x, range, b, s
 
 Withheld depth is stored per side as `(W0, b0)` and written only when aged liquidity is withdrawn. Its value at block `b` is
 
-`W(b) = W0 * expWad(-(b - b0) * LN2_WAD / H) / 1e18`
+`W(b) = W0 * expWad(-ceil((b - b0) * LN2_WAD_UP / H)) / 1e18`
 
-using Solady's `FixedPointMathLib.expWad`, rounded down: the exponent's magnitude `(b - b0) * LN2_WAD / H` rounds up, so the factor and the product round down (section 13). A withdrawal at block `b` sets `W0 = W(b) + c` and `b0 = b`; opens only read `W(b)`. Because the decay is multiplicative, rebasing at each withdrawal never changes how earlier withdrawals decay: every withdrawn unit halves after exactly `H` blocks, within rounding, and there is no block where the credit drops off a cliff (property R-06). The factor is an 18-decimal fixed-point number, so its relative error is about `10^-18`; R-06 therefore states its halving and composition bounds as one or two units plus `W0 / 10^17`, ten times that error, which is exact to the unit for `W0` below `10^17` and negligible relative to `W0` above it. Writing the decayed value back at every open would compound rounding and is forbidden.
+using Solady's `FixedPointMathLib.expWad`, with `LN2_WAD_UP = 693147180559945310`, `ln 2` in 18-decimal fixed point rounded up. The exponent's magnitude rounds up and the product rounds down (section 13); `expWad` itself is an approximation with no guaranteed rounding direction, and its error is covered by the R-06 tolerances below rather than by a floor. Accrual saturates `W0` at `2^128 - 1`, so an aged removal can never revert on it. A withdrawal at block `b` sets `W0 = W(b) + c` and `b0 = b`; opens only read `W(b)`. Because the decay is multiplicative, rebasing at each withdrawal never changes how earlier withdrawals decay: every withdrawn unit halves after exactly `H` blocks, within rounding, and there is no block where the credit drops off a cliff (property R-06). The factor is an 18-decimal fixed-point number, so its relative error is about `10^-18`; R-06 therefore states its halving and composition bounds as one or two units plus `W0 / 10^17`, ten times that error, which is exact to the unit for `W0` below `10^17` and negligible relative to `W0` above it. Writing the decayed value back at every open would compound rounding and is forbidden.
 
 ### 5.3 Rate
 
@@ -306,7 +306,7 @@ Errors are custom and named for the broken rule: `NotRegistered`, `DirectInitial
 | Contribution for the joint share, `cup` | up, once | Same reason; against the remover. |
 | Refund, joint share | up | Shares of any split sum to at least `J`, so splitting never lowers the refund (X-06). |
 | Refund conversion | up, at each of its two steps | Against the remover, who chose to withdraw in the other currency. |
-| Decay of `W` | down | Releases withheld credit slightly early. |
+| Decay of `W` | down, on the exponent's magnitude (up, with `LN2_WAD_UP`) and on the product; `expWad`'s own error is within the R-06 tolerance | Releases withheld credit slightly early. |
 | Early-stop depth target (`_earlyStopTarget`) | up, on `T * (10_000 - thresholdBps) / 10_000`; then `W` subtracted; at least 1 | Exact, not lossy: for an integer `P`, `P >= ceil(X / 10_000)` exactly when `P * 10_000 >= X`, so a walk that reaches the target proves the rate is zero (M-07). The floor of 1 keeps the stop test meaningful, since a target of 0 means a full walk; when `W` alone clears the threshold the rate is zero whatever the depth. |
 | Band edges `e_bid`, `e_ask` (`_bandEdges`) | down, on `sqrt(1 -/+ x)` (the same floor sqrt in 1e18 fixed point that `stepBound` uses) and on the product with `p_b`; then clamped into `[MIN_SQRT_PRICE + 1, MAX_SQRT_PRICE - 1]`, then capped at `p_b` | At `p_b = 2^96` the bid edge is exactly the price `stepBound` takes its tick from; at any other `p_b` flooring the product widens the bid band by under `1 / e_bid` relative, far below one tick, which the slack in `stepBound` absorbs, and M-03 is checked for every `p_b`, not only `2^96`. The ask side is narrower and fits the same bound. The clamp makes every edge of a non-empty side a valid v4 swap limit (M-06). |
 | Step bound (`stepBound`) | down, on the sqrt and on the tick | Both can only widen the spanned ticks `R`, so the bound errs high and a registered walk always completes (M-03). |
