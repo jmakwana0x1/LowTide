@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.5, 2026-11-28. Status: normative.
+Version 1.1.6, 2026-11-28. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -117,7 +117,7 @@ With `den = T_s * (10_000 - thresholdBps)` and `num = den - P_s * 10_000`:
 
 `r_s = 0` if `num <= 0`, else `r_s = floor(maxRatePips * num / den)`.
 
-The rate is zero until the shortfall `1 - P/T` exceeds the threshold, then rises linearly to `maxRatePips` at zero priced depth. This is the shape Balancer v3 StableSurge uses; the input is new. The rate is fixed for the whole block. `r_bid` applies only to `zeroForOne` swaps and `r_ask` only to `oneForZero` swaps.
+The rate is zero until the shortfall `1 - P/T` exceeds the threshold, then rises linearly to `maxRatePips` at zero priced depth. Because the rate rounds down (section 13), just past the threshold it stays zero while the unrounded rate `maxRatePips * num / den` is below one pip, as in Appendix B.8; it is nonzero exactly when `maxRatePips * num >= den` (property R-01). This is the shape Balancer v3 StableSurge uses; the input is new. The rate is fixed for the whole block. `r_bid` applies only to `zeroForOne` swaps and `r_ask` only to `oneForZero` swaps.
 
 ## 6. Collection
 
