@@ -16,19 +16,19 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 | M-04 | The sum of all positions' contributions never exceeds `D_s(b)`, and, for a walk of at least one step, `D_s(b)` minus that sum is less than the walk's step count plus the number of positions with liquidity in the band, counting those whose contribution rounds down to zero (SPEC 4.4). | F, I, X | `invariant_M04_contributionsNeverExceedDepth`, `test_M04_gapBelowStepsPlusPositions` (reference) | 1 |
 | M-05 | `contributionAt` is monotone in liquidity and in range, zero outside the band, and splitting a range changes the total by at most one unit. | H | `check_M05_contributionMonotone`, `check_M05_contributionSplit` | 1 |
 | M-06 | `e_bid < p < e_ask` for `p` in `[MIN_SQRT_PRICE + 2, MAX_SQRT_PRICE - 2]`, with both edges in `[MIN_SQRT_PRICE + 1, MAX_SQRT_PRICE - 1]`; outside that domain the side's edge equals `p` (empty band, SPEC 1); and one function supplies the edges to the meter, the closed form and the reference. | H, U | `check_M06_edgesBracketPrice_low`, `_mid`, `_high`, `test_M06_edgeDomainBoundaries` | 1 |
-| M-07 | An early-stop walk that stops implies rate zero, and the full walk on the same book also gives rate zero. | F, I | `testFuzz_M07_earlyStopNeverChangesRate` | 2 |
+| M-07 | An early-stop walk that stops implies rate zero, and the full walk on the same book also gives rate zero. | F, I | `testFuzz_M07_earlyStopNeverChangesRate`, `invariant_M07_earlyStopNeverChangesRate` | 2 |
 
 ## R: pricing (SPEC 5)
 
 | ID | Property | Engines | Test | Phase |
 |---|---|---|---|---|
-| R-01 | The rate is zero exactly when `P >= T * (1 - s0)`. | H | `check_R01_zeroAtOrAboveThreshold` | 2 |
+| R-01 | The rate is zero exactly when `P >= T * (1 - s0)`. | H, U | `check_R01_zeroAtOrAboveThreshold`, `test_R01_appendixB1Rates`, `test_R01_shortSidePricedFromMeasuredDepth` | 2 |
 | R-02 | The rate is non-increasing in `P`, equals `maxRatePips` at `P = 0`, and never exceeds it. | H | `check_R02_rateMonotoneBounded` | 2 |
-| R-03 | Every swap in a block sees the rate stored at that block's open. | I, C | `invariant_R03_rateFixedPerBlock` | 2 |
-| R-04 | An aged withdrawal leaves priced depth unchanged at the next open when the price has not moved, before decay. | U, I | `test_R04_agedWithdrawalNeutral`, `invariant_R04_withdrawalNeverRaisesRate` | 2 |
-| R-05 | A young withdrawal returns priced depth to its level before that liquidity arrived and never adds to `W`. | U, I | `test_R05_youngWithdrawalNeutral` | 2 |
-| R-06 | Decay is monotone non-increasing in elapsed blocks, halves after `H` blocks within one unit, never exceeds its input, and composes: decaying over `d1` then `d2` equals decaying over `d1 + d2` within two units. | F, H | `testFuzz_R06_decayMonotone`, `testFuzz_R06_decayComposes`, `check_R06_decayBounded` | 2 |
-| R-07 | Liquidity added or removed after a block's open never changes that block's depth or rate. | I, C | `invariant_R07_openIsFirstCall` | 2 |
+| R-03 | Every swap in a block sees the rate stored at that block's open. | I, U, C | `invariant_R03_rateFixedPerBlock`, `test_R03_laterSwapSeesStoredRate` | 2 (I, U), 6 (C) |
+| R-04 | An aged withdrawal leaves priced depth unchanged at the next open when the price has not moved, before decay. | U, I | `test_R04_agedWithdrawalNeutral`, `invariant_R04_withdrawalNeverRaisesRate` | 5 |
+| R-05 | A young withdrawal returns priced depth to its level before that liquidity arrived and never adds to `W`. | U, I | `test_R05_youngWithdrawalNeutral` | 5 |
+| R-06 | Decay is monotone non-increasing in elapsed blocks, halves after `H` blocks within `1 + W0 / 10^17` units, never exceeds its input, and composes: decaying over `d1` then `d2` equals decaying over `d1 + d2` within `2 + W0 / 10^17` units (SPEC 5.2). | F, H | `testFuzz_R06_decayMonotone`, `testFuzz_R06_decayHalvesAfterH`, `testFuzz_R06_decayComposes`, `check_R06_decayBounded` | 2 |
+| R-07 | Liquidity added or removed after a block's open never changes that block's depth or rate. | I, U, C | `invariant_R07_openIsFirstCall`, `test_R07_openRunsOnFirstCallOfAnyKind`, `test_R07_laterAddDoesNotRemeasure` | 2 (I, U), 6 (C) |
 
 ## C: collection (SPEC 6)
 

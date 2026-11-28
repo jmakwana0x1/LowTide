@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.2, 2026-11-27. Status: normative.
+Version 1.1.3, 2026-11-28. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -109,7 +109,7 @@ Withheld depth is stored per side as `(W0, b0)` and written only when aged liqui
 
 `W(b) = W0 * expWad(-(b - b0) * LN2_WAD / H) / 1e18`
 
-using Solady's `FixedPointMathLib.expWad`, rounded down. A withdrawal at block `b` sets `W0 = W(b) + c` and `b0 = b`; opens only read `W(b)`. Because the decay is multiplicative, rebasing at each withdrawal never changes how earlier withdrawals decay: every withdrawn unit halves after exactly `H` blocks, within rounding, and there is no block where the credit drops off a cliff (property R-06). Writing the decayed value back at every open would compound rounding and is forbidden.
+using Solady's `FixedPointMathLib.expWad`, rounded down: the exponent's magnitude `(b - b0) * LN2_WAD / H` rounds up, so the factor and the product round down (section 13). A withdrawal at block `b` sets `W0 = W(b) + c` and `b0 = b`; opens only read `W(b)`. Because the decay is multiplicative, rebasing at each withdrawal never changes how earlier withdrawals decay: every withdrawn unit halves after exactly `H` blocks, within rounding, and there is no block where the credit drops off a cliff (property R-06). The factor is an 18-decimal fixed-point number, so its relative error is about `10^-18`; R-06 therefore states its halving and composition bounds as one or two units plus `W0 / 10^17`, ten times that error, which is exact to the unit for `W0` below `10^17` and negligible relative to `W0` above it. Writing the decayed value back at every open would compound rounding and is forbidden.
 
 ### 5.3 Rate
 
@@ -307,6 +307,7 @@ Errors are custom and named for the broken rule: `NotRegistered`, `DirectInitial
 | Refund, joint share | up | Shares of any split sum to at least `J`, so splitting never lowers the refund (X-06). |
 | Refund conversion | up, at each of its two steps | Against the remover, who chose to withdraw in the other currency. |
 | Decay of `W` | down | Releases withheld credit slightly early. |
+| Early-stop depth target (`_earlyStopTarget`) | up, on `T * (10_000 - thresholdBps) / 10_000`; then `W` subtracted; at least 1 | Exact, not lossy: for an integer `P`, `P >= ceil(X / 10_000)` exactly when `P * 10_000 >= X`, so a walk that reaches the target proves the rate is zero (M-07). The floor of 1 keeps the stop test meaningful, since a target of 0 means a full walk; when `W` alone clears the threshold the rate is zero whatever the depth. |
 | Band edges `e_bid`, `e_ask` (`_bandEdges`) | down, on `sqrt(1 -/+ x)` (the same floor sqrt in 1e18 fixed point that `stepBound` uses) and on the product with `p_b`; then clamped into `[MIN_SQRT_PRICE + 1, MAX_SQRT_PRICE - 1]`, then capped at `p_b` | At `p_b = 2^96` the bid edge is exactly the price `stepBound` takes its tick from; at any other `p_b` flooring the product widens the bid band by under `1 / e_bid` relative, far below one tick, which the slack in `stepBound` absorbs, and M-03 is checked for every `p_b`, not only `2^96`. The ask side is narrower and fits the same bound. The clamp makes every edge of a non-empty side a valid v4 swap limit (M-06). |
 | Step bound (`stepBound`) | down, on the sqrt and on the tick | Both can only widen the spanned ticks `R`, so the bound errs high and a registered walk always completes (M-03). |
 

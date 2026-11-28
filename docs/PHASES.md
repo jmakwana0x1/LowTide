@@ -73,7 +73,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - Ring records and `youngUntil` plumbing (written, not yet consumed). The ring record reserves its fourth slot for `Yhat_bid` and `Yhat_ask` (SPEC 3 step 6), filled in P5.
 - `test/gas/OpenGas.t.sol`: first call on a healthy pool, first call on a short pool, later swap in the same block.
 - Unit test reproducing Appendix B.1 and B.5 exactly.
-**Properties.** M-07, R-01 to R-07, G-01 for these paths.
+**Properties.** M-07, R-01 to R-03, R-06, R-07, G-01 for these paths. R-03 and R-07 run U and I here; their C engine moved to P6 with `test/recon/`. R-04 and R-05 moved to P5, which owns lots and `W` accrual on removals; P2 ships the accrual and decay math in `Withheld.sol` and checks B.5 at library level. The block close and the carry-forward of `S` (SPEC 3 step 1) are P4's "Block close"; P2 stores `S = 0` at each open.
 **Gate.** `make gate && make halmos && make gas`.
 **Commit.** `p2: block open, withheld depth and rate curve`.
 
@@ -115,7 +115,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - Handler gains `youngLP`, `spoofer`, `splitSpoofer`, `withdrawer`; `ghost_spoofSaved`, `ghost_jointDiscount`.
 - Unit tests reproducing Appendix B.4, B.6, B.7 and B.8 exactly, including `test_X01_refundCoversChargedDiscount` on the hook (the reference version is in `reference/test_spec_examples.py`); `test_X06_movedInLotsPayJoint` (many small lots one tick outside the band, a one-tick swap, then exits: total refund at least `J`); `test_X07_backlogOverstatesYhat`; `test_X07_pointerAtTickBoundary`.
 - Gas rows: the open with and without young lots (ghost walk plus pointer crossings), a young removal at `k` = 128 and at a short stay, `expire`.
-**Properties.** X-01 to X-07, E-01 to E-04.
+**Properties.** X-01 to X-07, E-01 to E-04, R-04 and R-05 (moved from P2: they need the lots and the aged-removal `W` accrual this card wires).
 **Gate.** `make gate && FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**' && make diff && make halmos`.
 **Commit.** `p5: counterfactual exit pricing, receipts and gated incentives`.
 
@@ -130,7 +130,7 @@ Merge rule: `docs/SPEC.md` is the contract between lanes. A lane that needs the 
 - `v4-security-reviewer` subagent run against `docs/THREAT_MODEL.md`; every finding fixed or recorded.
 - `test/fork/MainnetBooks.t.sol`: M-01's `K` engine, `testDiff_M01_meterEqualsPoolSwap` on real books from the KEEL corpus pool list when `MAINNET_RPC_URL` is set (TESTING 4.6). Moved here from P1, where only the U and F engines of M-01 run, so no locally skipping test lands on `main`.
 - `check_M03_stepBoundCoversBand` in `test/symbolic/BandSymbolic.t.sol`: M-03's Halmos engine, run with `--solver-timeout-assertion 0` on a machine with at least 8 GB. Open since P1, where `getTickAtSqrtPrice` on a symbolic price exceeded the 60 s budget on a 4 GB machine; the lemma is fuzzed over the whole domain meanwhile (`testFuzz_M03_edgesWithinStepBound`).
-**Properties.** G-02, M-01 (K), M-03 (H); every C, D, X, E invariant also green on Echidna and Medusa.
+**Properties.** G-02, M-01 (K), M-03 (H), R-03 (C), R-07 (C); every C, D, X, E invariant also green on Echidna and Medusa.
 **Gate.** `make fuzz-all && make halmos && make mutate && make static`.
 **Commit.** `p6: multi-engine properties, mutation and static triage`.
 
