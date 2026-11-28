@@ -45,6 +45,12 @@ runs = 10_000
 runs = 1_000
 depth = 500
 
+# Every mutant reruns the suite; the M-04 invariant alone takes about 50 s at default depth, so `make mutate`
+# runs invariants shallow. The default and ci profiles keep their depth for the real gate.
+[profile.mutation.invariant]
+runs = 32
+depth = 64
+
 [profile.diff]
 ffi = true                        # the only profile allowed to shell out (reference/ via vm.ffi)
 

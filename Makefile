@@ -6,9 +6,12 @@ export PATH := $(HOME)/.foundry/bin:$(HOME)/.local/bin:$(PATH)
 .DEFAULT_GOAL := help
 
 HALMOS_VERSION ?= 0.3.3
-SRC_MUTATE ?= src/libraries/ src/LowtideHook.sol
+# forge --mutate takes files, not directories.
+SRC_MUTATE ?= $(wildcard src/libraries/*.sol) src/LowtideHook.sol
+# Parallel mutant builds; 0 uses every core. On a 4 GB machine parallel via-IR builds run out of memory, so set 1.
+MUTATION_JOBS ?= 0
 
-.PHONY: help bootstrap build fmt test test-fast ci invariant diff halmos echidna medusa \
+.PHONY: help bootstrap build fmt test test-fast ci invariant diff halmos halmos-ledger halmos-all echidna medusa \
         fuzz-all mutate coverage gas gas-check static report gate deploy-sepolia demo-sepolia backtest
 
 help: ## List targets
@@ -40,9 +43,13 @@ invariant: ## Foundry handler invariants only
 diff: ## Differential tests against reference/ (ffi profile)
 	FOUNDRY_PROFILE=diff forge test --match-path 'test/diff/**' -vv
 
-halmos: ## Symbolic checks on pure libraries and the ledger model
+halmos: ## Symbolic checks on pure libraries (CI runs this until P6)
 	halmos --match-contract Symbolic --function check_ --loop 4 --solver-timeout-assertion 60000
+
+halmos-ledger: ## Symbolic invariants on the ledger model (lands in P6)
 	halmos --match-contract LedgerModel --function invariant_ --invariant-depth 2
+
+halmos-all: halmos halmos-ledger ## Every symbolic check (CI switches to this in P6)
 
 echidna: ## Chimera properties on Echidna
 	echidna . --contract CryticTester --config echidna.yaml
@@ -52,9 +59,9 @@ medusa: ## Chimera properties on Medusa
 
 fuzz-all: invariant echidna medusa ## Every stateful engine on the same properties
 
-mutate: ## Native mutation testing; writes reports/mutation.json
+mutate: ## Native mutation testing under the shallow-invariant profile; writes reports/mutation.json
 	mkdir -p reports
-	forge test --no-match-path 'test/{diff,fork}/**' --mutate $(SRC_MUTATE) --mutation-jobs 0 --json > reports/mutation.json
+	FOUNDRY_PROFILE=mutation forge test --no-match-path 'test/{diff,fork}/**' --mutate $(SRC_MUTATE) --mutation-jobs $(MUTATION_JOBS) --json > reports/mutation.json
 
 coverage: ## Line and branch coverage
 	forge coverage --report lcov --report summary

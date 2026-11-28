@@ -27,7 +27,8 @@ jobs:
         with: { version: "${{ env.FOUNDRY_VERSION }}" }
       - run: forge fmt --check
       - run: forge build --sizes
-      - run: forge test -vv
+      # make test skips test/diff (needs ffi; the differential job runs it) and test/fork.
+      - run: make test
 
   gas:
     name: gas snapshots

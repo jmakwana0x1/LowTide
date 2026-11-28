@@ -44,27 +44,27 @@ contract BandSymbolic is SymTest, Test {
     // ------------------------------------------------------------------------------------------------ inputs
 
     /// @notice Either end of the registered band range, symbolically chosen, in basis points.
-    function _bandCorner() internal returns (uint16) {
+    function _bandCorner() internal pure returns (uint16) {
         return svm.createBool("wide") ? MAX_BAND_BPS : MIN_BAND_BPS;
     }
 
     /// @notice A price `base + d` with `d` a `PRICE_OFFSET_BITS`-bit symbolic offset.
-    function _priceFrom(uint160 base) internal returns (uint160) {
+    function _priceFrom(uint160 base) internal pure returns (uint160) {
         return _priceFrom(base, PRICE_OFFSET_BITS);
     }
 
     /// @notice A price `base + d` with `d` a `bits`-bit symbolic offset.
-    function _priceFrom(uint160 base, uint256 bits) internal returns (uint160) {
+    function _priceFrom(uint160 base, uint256 bits) internal pure returns (uint160) {
         return base + uint160(svm.createUint(bits, "d"));
     }
 
     /// @notice A price `top - d` with `d` a `PRICE_OFFSET_BITS`-bit symbolic offset.
-    function _priceBelow(uint160 top) internal returns (uint160) {
+    function _priceBelow(uint160 top) internal pure returns (uint160) {
         return top - uint160(svm.createUint(PRICE_OFFSET_BITS, "d"));
     }
 
     /// @notice A `LIQUIDITY_BITS`-bit symbolic liquidity.
-    function _liquidity(string memory name) internal returns (uint128) {
+    function _liquidity(string memory name) internal pure returns (uint128) {
         return uint128(svm.createUint(LIQUIDITY_BITS, name));
     }
 
@@ -73,18 +73,18 @@ contract BandSymbolic is SymTest, Test {
     /// @notice Property M-06 at the bottom of the domain: `p = MIN_SQRT_PRICE + d`, `d` of `LOW_OFFSET_BITS`,
     ///         covers the empty bid side
     ///         (`p <= MIN + 1`, edge equals `p`), the clamp (`p = MIN + 2`) and the strict bracket above it.
-    function check_M06_edgesBracketPrice_low() public {
+    function check_M06_edgesBracketPrice_low() public pure {
         _assertBracket(_priceFrom(TickMath.MIN_SQRT_PRICE, LOW_OFFSET_BITS), _bandCorner());
     }
 
     /// @notice Property M-06 in the middle of the domain, around price 1.
-    function check_M06_edgesBracketPrice_mid() public {
+    function check_M06_edgesBracketPrice_mid() public pure {
         _assertBracket(_priceFrom(MID), _bandCorner());
     }
 
     /// @notice Property M-06 at the top of the domain: `p = MAX_SQRT_PRICE - 1 - d` covers the empty ask side
     ///         (`p = MAX - 1`), the clamp (`p = MAX - 2`) and the strict bracket below it.
-    function check_M06_edgesBracketPrice_high() public {
+    function check_M06_edgesBracketPrice_high() public pure {
         _assertBracket(_priceBelow(TickMath.MAX_SQRT_PRICE - 1), _bandCorner());
     }
 
@@ -108,7 +108,7 @@ contract BandSymbolic is SymTest, Test {
     ///      `e * WAD <= p * f < (e + 1) * WAD` exceed the solver budget even at 16 bits. They are checked over the
     ///      whole domain by `testFuzz_S04_bandEdgesRoundDown`, and exact equality with the reference's edges by
     ///      `testDiff_M06_bandEdgesEqualReference`.
-    function check_S04_bandEdgesRoundDown() public {
+    function check_S04_bandEdgesRoundDown() public pure {
         uint16 x = _bandCorner();
         uint160 p = _priceFrom(MID);
         uint256 fBid = FixedPointMathLib.sqrt((BPS - x) * BandEdges.SQRT_INPUT_SCALE);
@@ -126,7 +126,7 @@ contract BandSymbolic is SymTest, Test {
 
     /// @notice Property S-04, SPEC 13 "Contribution": the closed form rounds down once: never above the pool's
     ///         rounded-up amount over the same interval and at most one unit below it, in both directions.
-    function check_S04_contributionRoundsDown() public {
+    function check_S04_contributionRoundsDown() public pure {
         uint128 l = _liquidity("l");
         bool up = svm.createBool("up");
         uint160 target = up ? ABOVE : BELOW;
@@ -145,7 +145,7 @@ contract BandSymbolic is SymTest, Test {
 
     /// @notice Property M-05: monotone in liquidity, monotone in range (a range that contains another
     ///         contributes at least as much), and zero for a range outside the walked interval.
-    function check_M05_contributionMonotone() public {
+    function check_M05_contributionMonotone() public pure {
         uint128 l1 = _liquidity("l1");
         uint128 l2 = _liquidity("l2");
         vm.assume(l1 <= l2);
@@ -168,7 +168,7 @@ contract BandSymbolic is SymTest, Test {
 
     /// @notice Property M-05: splitting a range at an interior price never raises the total and lowers it by at
     ///         most one unit, in both directions.
-    function check_M05_contributionSplit() public {
+    function check_M05_contributionSplit() public pure {
         uint128 l = _liquidity("l");
         bool up = svm.createBool("up");
         uint160 target = up ? ABOVE : BELOW;
