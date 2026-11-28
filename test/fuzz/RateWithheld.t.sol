@@ -15,7 +15,7 @@ import {
 import {Books} from "../utils/Books.sol";
 
 /// @title RateWithheldTest
-/// @notice Properties R-06 (decay of withheld depth) and M-07 (the early stop never changes the rate), fuzzed over
+/// @notice Properties R-01 and R-02 (the rate curve), R-06 (decay of withheld depth) and M-07 (the early stop never changes the rate), fuzzed over
 ///         their whole domains. The narrowed Halmos twins are in `test/symbolic/RateSymbolic.t.sol`.
 contract RateWithheldTest is Books {
     /// @notice R-06's relative slack divisor: bounds carry `W0 / 10^17` (SPEC 5.2).
@@ -26,6 +26,56 @@ contract RateWithheldTest is Books {
     uint256 internal constant MAX_BOOK_POSITIONS = 12;
     /// @notice Half-width of an M-07 random book, in ticks: twice the 2% band at price 1.
     int24 internal constant BOOK_SPAN = 800;
+
+    // ------------------------------------------------------------------------------------------------ R-01, R-02
+
+    /// @notice Property R-01: the rate is zero whenever `P * 10_000 >= T * (10_000 - s0)`; below that it is nonzero
+    ///         exactly when `maxRatePips * num >= den` (SPEC 5.3, 13: the rate rounds down).
+    /// @dev Domain: `P` in [0, 2^129 - 1] (the open passes `D + W`), `T` in [1, 2^128 - 1], threshold and maximum
+    ///      rate over their SPEC 2.1 ranges. Full-domain twin of `check_R01_zeroAtOrAboveThreshold`.
+    function testFuzz_R01_zeroAtOrAboveThreshold(
+        uint256 priced,
+        uint128 target,
+        uint16 thresholdBps,
+        uint24 maxRate
+    ) public pure {
+        priced = bound(priced, 0, (uint256(1) << 129) - 1);
+        target = uint128(bound(target, 1, type(uint128).max));
+        thresholdBps = uint16(bound(thresholdBps, 0, MAX_THRESHOLD_BPS));
+        maxRate = uint24(bound(maxRate, MIN_MAX_RATE_PIPS, MAX_MAX_RATE_PIPS));
+
+        uint24 r = RateCurve.rate(priced, target, thresholdBps, maxRate);
+
+        uint256 den = uint256(target) * (BPS - thresholdBps);
+        bool atOrAbove = priced * BPS >= den;
+        bool underOnePip = !atOrAbove && uint256(maxRate) * (den - priced * BPS) < den;
+        assertEq(r == 0, atOrAbove || underOnePip, "zero at or above the threshold, or under one pip");
+    }
+
+    /// @notice Property R-02: the rate is non-increasing in `P`, equals `maxRatePips` at `P = 0`, and never exceeds
+    ///         it.
+    /// @dev Domain as `testFuzz_R01_zeroAtOrAboveThreshold`, with `P1 <= P2`. Full-domain twin of
+    ///      `check_R02_rateMonotoneBounded`.
+    function testFuzz_R02_rateMonotoneBounded(
+        uint256 p1,
+        uint256 p2,
+        uint128 target,
+        uint16 thresholdBps,
+        uint24 maxRate
+    ) public pure {
+        p2 = bound(p2, 0, (uint256(1) << 129) - 1);
+        p1 = bound(p1, 0, p2);
+        target = uint128(bound(target, 1, type(uint128).max));
+        thresholdBps = uint16(bound(thresholdBps, 0, MAX_THRESHOLD_BPS));
+        maxRate = uint24(bound(maxRate, MIN_MAX_RATE_PIPS, MAX_MAX_RATE_PIPS));
+
+        uint24 r1 = RateCurve.rate(p1, target, thresholdBps, maxRate);
+        uint24 r2 = RateCurve.rate(p2, target, thresholdBps, maxRate);
+
+        assertGe(r1, r2, "rate increased with priced depth");
+        assertLe(r1, maxRate, "rate above its maximum");
+        assertEq(RateCurve.rate(0, target, thresholdBps, maxRate), maxRate, "rate at zero depth");
+    }
 
     // ------------------------------------------------------------------------------------------------ R-06
 
