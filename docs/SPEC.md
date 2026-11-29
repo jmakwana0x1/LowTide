@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.8, 2026-11-29. Status: normative.
+Version 1.1.9, 2026-11-29. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -155,11 +155,11 @@ Every liquidity change at block `b` appends `Segment{fromBlock: b, liquidity: L_
 
 ### 7.3 Settlement
 
-`settle(bytes32 positionKey, uint256 maxEntries)` is permissionless. It processes entries from the position's cursor up to `maxEntries` of them, adds earnings to `owed0` and `owed1`, updates the receipt, and advances the cursor. Results never depend on page size (property D-06). Liquidity changes never wait for settlement: a change only appends a segment (property D-07).
+`settle(PoolId poolId, bytes32 positionKey, uint256 maxEntries)` is permissionless. A position is identified by its pool and its v4 position key `keccak256(sender, tickLower, tickUpper, salt)`: v4 keys are unique only within a pool, so the same sender, ticks and salt in two LOWTIDE pools are two positions. It processes entries from the position's cursor up to `maxEntries` of them, adds earnings to `owed0` and `owed1`, updates the receipt, and advances the cursor. Results never depend on page size (property D-06). Liquidity changes never wait for settlement: a change only appends a segment (property D-07).
 
 ### 7.4 Claims
 
-`claim(bytes32 positionKey, address to, uint256 maxEntries)` settles, then pays `owed` by unlocking the PoolManager, burning the hook's ERC-6909 claims and taking the tokens to `to`. Only the owner may claim: `IERC721(positionManager).ownerOf(uint256(salt))` when the position's sender is the PositionManager, the sender otherwise. `hookData` never carries identity. `claim` is non-reentrant and `unlockCallback` accepts only the PoolManager.
+`claim(PoolId poolId, bytes32 positionKey, address to, uint256 maxEntries)` settles, then pays `owed` by unlocking the PoolManager, burning the hook's ERC-6909 claims and taking the tokens to `to`. Only the owner may claim: `IERC721(positionManager).ownerOf(uint256(salt))` when the position's sender is the PositionManager, the sender otherwise. `hookData` never carries identity. `claim` is non-reentrant and `unlockCallback` accepts only the PoolManager.
 
 ### 7.5 Conservation and solvency
 
@@ -287,7 +287,7 @@ A test asserts `Hooks.validateHookPermissions` passes on the mined address, and 
 
 ## 12. Events and errors
 
-Events: `PoolRegistered(poolId, curator, cfg)`, `Opened(poolId, block, sqrtPriceX96, depthBid, depthAsk, pricedBid, pricedAsk, rateBid, rateAsk)`, `MeasurementDeclined(poolId, side, reason)`, `Surcharged(poolId, side, sender, netInput, fee)`, `EntryAppended(poolId, index, block, wBid, wAsk)`, `Withheld(poolId, positionKey, bidDepth, askDepth)`, `ExitPriced(poolId, positionKey, youngLiquidity, refund0, refund1, forfeit0, forfeit1)`, `Settled(positionKey, fromIndex, toIndex, earned0, earned1)`, `Claimed(positionKey, to, amount0, amount1)`.
+Events: `PoolRegistered(poolId, curator, cfg)`, `Opened(poolId, block, sqrtPriceX96, depthBid, depthAsk, pricedBid, pricedAsk, rateBid, rateAsk)`, `MeasurementDeclined(poolId, side, reason)`, `Surcharged(poolId, side, sender, netInput, fee)`, `EntryAppended(poolId, index, block, wBid, wAsk)`, `Withheld(poolId, positionKey, bidDepth, askDepth)`, `ExitPriced(poolId, positionKey, youngLiquidity, refund0, refund1, forfeit0, forfeit1)`, `Settled(poolId, positionKey, fromIndex, toIndex, earned0, earned1)`, `Claimed(poolId, positionKey, to, amount0, amount1)`.
 
 Errors are custom and named for the broken rule: `NotRegistered`, `DirectInitialize`, `DynamicFeeRejected`, `BandTooWideForSpacing(stepBound, max)`, `ConfigOutOfBounds(field)`, `NotPositionOwner`, `NotPoolManager`.
 
@@ -319,7 +319,7 @@ Bunni v2 lost about $8.4M in September 2025 to rounding directions that were saf
 2. After `W` decays, aged LPs who left together can raise the rate. This is scarcity pricing, capped by `maxRatePips` and by routing.
 3. On pools with competing venues, aggregators route thin-side flow elsewhere while the surcharge is on. There the surcharge mostly protects the remaining depth rather than collecting revenue. Revenue is a primary-venue story: issuer-curated pools where the token trades mainly here.
 4. The rate is fixed per block; depth changes within a block are ignored by design.
-5. Positions not created through the PositionManager can be claimed only by their sender.
+5. Positions not created through the PositionManager can be claimed only by their sender. A PositionManager position is claimed by the owner of its NFT; once the NFT is burned, `ownerOf` reverts and its earnings can no longer be claimed. They stay counted in `owed`, so solvency is unaffected. Owners claim before they burn.
 6. A hook is part of the `PoolKey`, so existing pools cannot adopt LOWTIDE. New pools, launches and issuer-curated pools can.
 7. Fee-on-transfer and rebasing tokens are unsupported.
 8. Settlement costs one entry read per surcharged block since the position last settled, paged. Appendix A removes that cost.
