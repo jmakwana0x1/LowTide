@@ -8,8 +8,8 @@ import {Withheld} from "../../src/libraries/Withheld.sol";
 import {WithheldState} from "../../src/types/LowtideTypes.sol";
 
 /// @title AppendixBTest
-/// @notice Reproduces SPEC Appendix B.1 (rate) and B.5 (withheld depth) exactly, with the numbers printed by
-///         `python3 -I reference/spec_examples.py`.
+/// @notice Reproduces SPEC Appendix B.1 (rate), B.2 (collection) and B.5 (withheld depth) exactly, with the
+///         numbers printed by `python3 -I reference/spec_examples.py`.
 /// @dev Appendix B runs on target 100,000, threshold 25%, maximum rate 1.00% and `H = 60`, in base units.
 contract AppendixBTest is Test {
     /// @notice Appendix B target, in base units of the side's input currency.
@@ -27,6 +27,18 @@ contract AppendixBTest is Test {
     /// @notice B.5 block of the withdrawal, in blocks; any block works, the decay depends only on elapsed blocks.
     uint64 internal constant B5_BLOCK = 1000;
 
+    /// @notice B.2 rate, in pips: the B.1 rate at priced depth 60,000.
+    uint24 internal constant B2_RATE = 2000;
+    /// @notice B.2 exact-input gross amount, in base units.
+    uint256 internal constant B2_GROSS = 10_020;
+    /// @notice B.2 net amount, in base units: what reaches the pool on exact input, what the swap takes on exact
+    ///         output.
+    uint256 internal constant B2_NET = 10_000;
+    /// @notice B.2 fee, in base units.
+    uint256 internal constant B2_FEE = 20;
+    /// @notice B.2 dust gross amount, in base units.
+    uint256 internal constant B2_DUST = 1;
+
     /// @notice Withheld depth driven through `Withheld.accrue`, as the hook stores it.
     WithheldState internal withheld;
 
@@ -39,6 +51,30 @@ contract AppendixBTest is Test {
         for (uint256 i; i < priced.length; i++) {
             assertEq(RateCurve.rate(priced[i], TARGET, THRESHOLD_BPS, MAX_RATE_PIPS), expected[i], "B.1 rate");
         }
+    }
+
+    /// @notice Property C-02, Appendix B.2 exact input: gross 10,020 at 2,000 pips pays fee 20 and nets 10,000 to the
+    ///         pool.
+    function test_C02_appendixB2ExactIn() public pure {
+        uint256 fee = RateCurve.feeExactIn(B2_GROSS, B2_RATE);
+
+        assertEq(fee, B2_FEE, "B.2 exact-input fee");
+        assertEq(B2_GROSS - fee, B2_NET, "B.2 net to pool");
+    }
+
+    /// @notice Property C-02, Appendix B.2 exact output: a net input of 10,000 at 2,000 pips pays fee 20, so the
+    ///         swapper pays 10,020.
+    function test_C02_appendixB2ExactOut() public pure {
+        uint256 fee = RateCurve.feeExactOut(B2_NET, B2_RATE);
+
+        assertEq(fee, B2_FEE, "B.2 exact-output fee");
+        assertEq(B2_NET + fee, B2_GROSS, "B.2 swapper pays");
+    }
+
+    /// @notice Property C-04, Appendix B.2 dust: gross 1 at 10,000 pips has its fee waived.
+    function test_C04_appendixB2Dust() public pure {
+        assertEq(RateCurve.feeExactIn(B2_DUST, MAX_RATE_PIPS), 0, "B.2 dust waived");
+        assertGt(RateCurve.feeExactIn(B2_GROSS, MAX_RATE_PIPS), 0, "premise: the rate charges larger inputs");
     }
 
     /// @notice Property R-06, Appendix B.5: an aged withdrawal of 30,000 from 90,000 prices at 0 pips at +0, +30

@@ -5,12 +5,14 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 
+import {PoolConfig} from "../../src/types/LowtideTypes.sol";
 import {LowtideFixture} from "../utils/LowtideFixture.sol";
 
 /// @title NeutralCallbacksTest
-/// @notice Property S-01, end to end: every flag that is set has a callback the PoolManager accepts, and in
-///         Phases 0 to 2 each one returns a neutral delta, so a hooked pool behaves exactly like the same pool
-///         without a hook. The open (Phase 2) only reads and writes hook storage.
+/// @notice Property S-01, end to end: every flag that is set has a callback the PoolManager accepts, and on a pool
+///         whose sides are never short each one returns a neutral delta, so a hooked pool behaves exactly like the
+///         same pool without a hook. The open only reads and writes hook storage; the surcharge (SPEC 6) applies
+///         only to a short side, so targets of one unit, which any book meets, keep both rates at zero.
 /// @dev Threat T-16: a bit set without its callback reverts; a wrong selector or a nonzero return delta moves
 ///      value. Address validation alone cannot catch either, so this drives every set callback through the
 ///      real PoolManager and PositionManager.
@@ -24,6 +26,8 @@ contract NeutralCallbacksTest is LowtideFixture {
     /// @notice Size of each test swap, in the specified token: small against the position, so no swap leaves
     ///         the range.
     int256 internal constant SWAP_SIZE = 1e18;
+    /// @notice Depth target per side, in token units: one unit, so every side is healthy and both rates are zero.
+    uint128 internal constant HEALTHY_TARGET = 1;
     /// @notice Number of swaps in the round trip: exact in and exact out, on each side.
     uint256 internal constant SWAP_COUNT = 4;
 
@@ -46,7 +50,10 @@ contract NeutralCallbacksTest is LowtideFixture {
         PoolKey memory plain = key;
         plain.hooks = IHooks(address(0));
         manager.initialize(plain, SQRT_PRICE_1_1);
-        _registerPool(_defaultConfig());
+        PoolConfig memory cfg = _defaultConfig();
+        cfg.targetBid = HEALTHY_TARGET;
+        cfg.targetAsk = HEALTHY_TARGET;
+        _registerPool(cfg);
 
         RoundTrip memory expected = _roundTrip(plain);
         RoundTrip memory actual = _roundTrip(key);
@@ -74,6 +81,9 @@ contract NeutralCallbacksTest is LowtideFixture {
         uint256 start1 = token1.balanceOf(address(this));
 
         uint256 tokenId = _mintPosition(poolKey, RANGE_LOWER, RANGE_UPPER, POSITION_LIQUIDITY);
+        // The mint was this block's first callback, so its open measured an empty book; the swaps run in the next
+        // block, whose open sees the position (R-07). Harmless for the hookless pool.
+        vm.roll(vm.getBlockNumber() + 1);
         trip.swaps[0] = _swap(poolKey, true, -SWAP_SIZE);
         trip.swaps[1] = _swap(poolKey, true, SWAP_SIZE);
         trip.swaps[2] = _swap(poolKey, false, -SWAP_SIZE);

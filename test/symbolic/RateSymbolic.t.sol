@@ -5,18 +5,24 @@ import {Test} from "forge-std/Test.sol";
 import {SymTest} from "halmos-cheatcodes/SymTest.sol";
 
 import {RateCurve} from "../../src/libraries/RateCurve.sol";
-import {BPS, MAX_MAX_RATE_PIPS, MAX_THRESHOLD_BPS, MIN_MAX_RATE_PIPS} from "../../src/types/LowtideTypes.sol";
+import {
+    BPS,
+    MAX_MAX_RATE_PIPS,
+    MAX_THRESHOLD_BPS,
+    MIN_MAX_RATE_PIPS,
+    PIPS
+} from "../../src/types/LowtideTypes.sol";
 
 /// @title RateSymbolic
-/// @notice Halmos proof of property R-01 on `RateCurve.rate`.
-/// @dev Run by `make halmos` (`--match-contract Symbolic --function check_`). Priced depth and target are
-///      `AMOUNT_BITS`-bit symbolic values and threshold and maximum rate are symbolic over their whole SPEC 2.1
-///      ranges, which closes within the 60 s assertion budget on CI. The full domain is covered by
-///      `testFuzz_R01_zeroAtOrAboveThreshold`. The Halmos engines of R-02 and R-06 are open until P6: on CI they
-///      exceeded the budget even on narrowed domains and config corners (P2), so the fuzz tests in
+/// @notice Halmos proofs of property R-01 on `RateCurve.rate` and of C-02 and C-04 on the fees.
+/// @dev Run by `make halmos` (`--match-contract Symbolic --function check_`). Amounts are `AMOUNT_BITS`-bit symbolic
+///      values; threshold, maximum rate and the fee rate are symbolic over their whole SPEC 2.1 ranges. The full
+///      domains are covered by `testFuzz_R01_zeroAtOrAboveThreshold` and the C-02 and C-04 fuzz tests in
+///      `test/unit/Collection.t.sol`. The Halmos engines of R-02 and R-06 are open until P6: on CI they exceeded
+///      the budget even on narrowed domains and config corners (P2), so the fuzz tests in
 ///      `test/fuzz/RateWithheld.t.sol` carry those properties meanwhile.
 contract RateSymbolic is SymTest, Test {
-    /// @notice Width of symbolic priced depth and target, in bits, as `LIQUIDITY_BITS` in `BandSymbolic`.
+    /// @notice Width of symbolic amounts, in bits, as `LIQUIDITY_BITS` in `BandSymbolic`.
     uint256 internal constant AMOUNT_BITS = 16;
 
     /// @notice A config's threshold and maximum rate, symbolic over their SPEC 2.1 ranges.
@@ -43,5 +49,36 @@ contract RateSymbolic is SymTest, Test {
         bool atOrAbove = priced * BPS >= den;
         bool underOnePip = !atOrAbove && uint256(maxRatePips) * (den - priced * BPS) < den;
         assertEq(r == 0, atOrAbove || underOnePip);
+    }
+
+    /// @notice Property C-04: the exact-input fee is either waived (zero) or strictly below the gross input, so the
+    ///         pool always swaps a nonzero amount.
+    function check_C04_feeExactInBelowInput() public pure {
+        uint256 a = svm.createUint(AMOUNT_BITS, "a");
+        uint24 r = uint24(svm.createUint(24, "r"));
+        vm.assume(a > 0 && r <= MAX_MAX_RATE_PIPS);
+
+        uint256 fee = RateCurve.feeExactIn(a, r);
+
+        assertTrue(fee == 0 || fee < a);
+    }
+
+    /// @notice Property C-02: both fees round up once (SPEC 13, "Fee"): the exact-input fee is the least integer
+    ///         with `fee * (PIPS + r) >= A * r` unless waived, and the exact-output fee the least with
+    ///         `fee * PIPS >= N * r`.
+    function check_C02_feeRoundsUp() public pure {
+        uint256 a = svm.createUint(AMOUNT_BITS, "a");
+        uint24 r = uint24(svm.createUint(24, "r"));
+        vm.assume(a > 0 && r <= MAX_MAX_RATE_PIPS);
+
+        uint256 feeIn = RateCurve.feeExactIn(a, r);
+        uint256 feeOut = RateCurve.feeExactOut(a, r);
+
+        if (feeIn != 0) {
+            assertGe(feeIn * (PIPS + r), a * r);
+            assertLt((feeIn - 1) * (PIPS + r), a * r);
+        }
+        assertGe(feeOut * PIPS, a * r);
+        if (feeOut != 0) assertLt((feeOut - 1) * PIPS, a * r);
     }
 }

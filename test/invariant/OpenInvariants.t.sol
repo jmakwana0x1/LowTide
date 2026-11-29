@@ -44,12 +44,13 @@ contract OpenInvariants is Test {
         _assertSide(o.flags, FLAG_EXACT_ASK, FLAG_PROVEN_ASK, o.depthAsk, handler.ghost_fullDepthAsk());
     }
 
-    /// @notice Property R-03: every later call in the block sees exactly the open stored at its first call.
+    /// @notice Property R-03: every later call in the block sees exactly the measurement and rates stored at its first
+    ///         call; only `S` grows, with each surcharged swap (SPEC 6.3).
     function invariant_R03_rateFixedPerBlock() public view {
         OpenState memory o = handler.currentOpen();
         // The constructor's setup adds open block 1 before the handler tracks anything; check from its first open.
         if (handler.ghost_opens() == 0) return;
-        assertEq(keccak256(abi.encode(o)), handler.ghost_firstOpenHash(), "open changed within its block");
+        assertEq(handler.measurementHash(o), handler.ghost_firstOpenHash(), "open changed within its block");
     }
 
     /// @notice Property M-07: the stored rates equal the SPEC 5.3 rates of the full walk, whether the open

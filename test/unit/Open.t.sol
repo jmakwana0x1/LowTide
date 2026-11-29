@@ -228,10 +228,12 @@ contract OpenTest is Books {
         assertEq(lastBlock, vm.getBlockNumber(), "premise: withheld written this block");
     }
 
-    /// @notice Asserts two opens are identical in every field.
+    /// @notice Asserts two opens agree in every field the open writes: price, depths, priced depths, rates and flags.
     /// @param a The open read now.
     /// @param b The open read at the block's first call.
     function _assertSameOpen(OpenState memory a, OpenState memory b) internal pure {
+        // S grows with each surcharged swap in the block (SPEC 6.3); everything the open measured and priced is fixed.
+        (a.surchargeBid, a.surchargeAsk, b.surchargeBid, b.surchargeAsk) = (0, 0, 0, 0);
         assertEq(keccak256(abi.encode(a)), keccak256(abi.encode(b)), "open state changed within the block");
     }
 

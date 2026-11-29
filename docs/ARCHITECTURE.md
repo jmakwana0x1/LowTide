@@ -61,6 +61,7 @@ Per pool, keyed by `PoolId`:
 | `expiryQueue` | FIFO of `{positionKey, lotIndex}` with head and tail | adds, open, `expire` | open, `expire` |
 | `youngUntil` | `uint64` | adds | open |
 | `entries[]` | `Entry` (3 slots each) | close of a surcharged block | settlement, forfeits |
+| `EXACT_IN_FEE_SLOT` | one transient slot (EIP-1153) | `beforeSwap` of a charged exact-input swap | `afterSwap` of the same swap, which clears it |
 
 Per position, keyed by the v4 position key `keccak256(sender, tickLower, tickUpper, salt)`:
 

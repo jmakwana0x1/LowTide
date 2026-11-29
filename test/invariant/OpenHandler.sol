@@ -108,6 +108,15 @@ contract OpenHandler is Books {
         ghost_rolls++;
     }
 
+    /// @notice Hash of everything an open measured and priced: every `OpenState` field except `S`, which grows with
+    ///         each surcharged swap in the block (SPEC 6.3).
+    /// @param o An open.
+    /// @return The hash.
+    function measurementHash(OpenState memory o) public pure returns (bytes32) {
+        (o.surchargeBid, o.surchargeAsk) = (0, 0);
+        return keccak256(abi.encode(o));
+    }
+
     /// @notice The open the hook stores now.
     /// @return The pool's `OpenState`.
     function currentOpen() external view returns (OpenState memory) {
@@ -133,7 +142,7 @@ contract OpenHandler is Books {
     function _afterHookCall(bool first) internal {
         if (hook.openOf(bookId).blockNumber != block.number) ghost_missedOpens++;
         if (!first) return;
-        ghost_firstOpenHash = keccak256(abi.encode(hook.openOf(bookId)));
+        ghost_firstOpenHash = measurementHash(hook.openOf(bookId));
         ghost_opens++;
     }
 

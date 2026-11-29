@@ -7,6 +7,8 @@ pragma solidity 0.8.26;
 //   _withheld    mapping(PoolId => WithheldState), 2 slots per pool      SPEC 5.1, 5.2. Read by `_openBlock` only.
 //   _ring        mapping(PoolId => BlockRecord[256]), 4 slots per record SPEC 3 step 6. Written while the ring is active.
 //   _youngUntil  mapping(PoolId => uint64), 1 slot per pool              SPEC 3 step 4, 8.1. Written by adds.
+//   transient    EXACT_IN_FEE_SLOT, 1 transient slot                     SPEC 6.1, 6.3. The exact-input fee, carried from
+//                                                                        `beforeSwap` to `afterSwap` of one swap, then cleared.
 
 import {BaseHook} from "@openzeppelin/uniswap-hooks/src/base/BaseHook.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -15,7 +17,12 @@ import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {BalanceDelta, BalanceDeltaLibrary} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
-import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
+import {
+    BeforeSwapDelta,
+    BeforeSwapDeltaLibrary,
+    toBeforeSwapDelta
+} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
+import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
@@ -57,6 +64,23 @@ import {
 ///      Phases 3 to 5 behind the same entrypoints.
 contract LowtideHook is BaseHook, ILowtide {
     using StateLibrary for IPoolManager;
+    using CurrencyLibrary for Currency;
+
+    /// @notice Transient slot holding the exact-input fee between `beforeSwap` and `afterSwap` of one swap.
+    /// @dev `keccak256("lowtide.exactInFee")`, written as a literal because inline assembly takes only literal
+    ///      constants. The two callbacks of one swap run back to back inside the PoolManager's swap, so one slot
+    ///      serves every pool; `afterSwap` clears it, so a later swap in the transaction never reads a stale fee
+    ///      (`test_C03_transientFeeClearedBetweenSwaps`).
+    bytes32 internal constant EXACT_IN_FEE_SLOT =
+        0x28bef312ef64964a8717f2d7b4ea3e10c5625be8b6995f6acc12af6c28f5386c;
+
+    /// @notice Largest gross input the exact-input fee is computed on, in the input currency: `2^128 - 1`.
+    /// @dev SPEC 6.1: `A = min(-amountSpecified, 2^128 - 1)`. v4 settles in `int128`, so no swapper can pay for a
+    ///      larger input. Capping the fee's base keeps the fee below `2^127`, so its `int128` cast is safe and the hook
+    ///      itself never reverts, and capping rather than waiving keeps an inflated `amountSpecified` from dodging the
+    ///      surcharge. Such a swap still owes a fee it cannot settle on a short side: that is the swap-to-price
+    ///      exception of C-05 and SPEC 14.10.
+    uint256 internal constant MAX_FEE_BASE = type(uint128).max;
 
     /// @notice One side's measurement and price at an open.
     /// @dev Flags use the bid bit positions (`FLAG_EXACT_BID`, `FLAG_PROVEN_BID`); `_storeOpen` shifts the ask's
@@ -265,32 +289,78 @@ contract LowtideHook is BaseHook, ILowtide {
         return (this.afterRemoveLiquidity.selector, BalanceDeltaLibrary.ZERO_DELTA);
     }
 
-    /// @notice Runs the open before a swap, so every swap in the block is priced at the open's rate (R-03).
-    /// @dev SPEC 3. Phase 3 charges the exact-input surcharge here (SPEC 6.1).
+    /// @notice Runs the open before a swap, so every swap in the block is priced at the open's rate (R-03), and
+    ///         charges the exact-input surcharge on a short side.
+    /// @dev SPEC 3 and 6.1. For exact input on a side with `r > 0`: `fee = RateCurve.feeExactIn(A, r)`, taken from
+    ///      the swapper through the specified delta, so the pool swaps `A - fee`; the hook settles its side of that
+    ///      delta by minting `fee` of the input currency to itself as ERC-6909 claims. The fee is carried to
+    ///      `afterSwap`, which books it. Exact output is charged in `afterSwap`.
     /// @param key The pool key.
+    /// @param params The swap; `amountSpecified < 0` is exact input.
     /// @return The `beforeSwap` selector.
-    /// @return A zero delta: no surcharge until Phase 3.
+    /// @return `+fee` in the specified (input) currency for a charged exact-input swap, else zero.
     /// @return Zero: LOWTIDE never overrides the LP fee (SPEC 2.3 step 1).
-    function _beforeSwap(address, PoolKey calldata key, SwapParams calldata, bytes calldata)
+    function _beforeSwap(address, PoolKey calldata key, SwapParams calldata params, bytes calldata)
         internal
         override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
-        _openBlock(key);
-        return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
+        PoolId poolId = _openBlock(key);
+        if (params.amountSpecified >= 0) {
+            return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
+        }
+        uint256 fee =
+            RateCurve.feeExactIn(_feeBase(params.amountSpecified), _rateFor(poolId, params.zeroForOne));
+        if (fee == 0) return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
+
+        _stashExactInFee(fee);
+        // External call: the PoolManager mints claims to this hook and debits the hook's delta by `fee`, which the
+        // `+fee` specified delta returned below credits back, so the hook ends the swap with no open delta (C-03).
+        poolManager.mint(address(this), _inputCurrency(key, params.zeroForOne).toId(), fee);
+        // fee < 2^127: its base is at most MAX_FEE_BASE = 2^128 - 1 and fee <= base * r / PIPS + 1, with
+        // r <= maxRatePips <= 50,000 by SPEC 2.1, so fee < 2^124.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return (this.beforeSwap.selector, toBeforeSwapDelta(int128(int256(fee)), 0), 0);
     }
 
-    /// @notice Runs after a swap. Neutral until Phase 3: a zero unspecified delta.
-    /// @dev Phase 3 charges the exact-output surcharge and records volume here (SPEC 6.2, 6.3).
+    /// @notice Charges the exact-output surcharge on a short side and books every swap's fee and net input.
+    /// @dev SPEC 6.2 and 6.3. `N` is the net input the pool's swap took, from its `BalanceDelta`. For exact output
+    ///      on a side with `r > 0`, `fee = RateCurve.feeExactOut(N, r)` is added to what the swapper owes through the
+    ///      unspecified (input) delta, and minted to the hook as claims. For exact input, the fee comes from
+    ///      `beforeSwap` through the transient slot. Either way `_recordSwap` books `S`, `V` and `Surcharged`.
+    /// @param sender The swap's `sender` as the PoolManager reports it.
+    /// @param key The pool key.
+    /// @param params The swap.
+    /// @param delta The pool's swap delta, swapper-side signs, before any hook delta.
     /// @return The `afterSwap` selector.
-    /// @return Zero: no surcharge until Phase 3.
-    function _afterSwap(address, PoolKey calldata, SwapParams calldata, BalanceDelta, bytes calldata)
-        internal
-        pure
-        override
-        returns (bytes4, int128)
-    {
-        return (this.afterSwap.selector, 0);
+    /// @return `+fee` in the unspecified (input) currency for a charged exact-output swap, else zero.
+    function _afterSwap(
+        address sender,
+        PoolKey calldata key,
+        SwapParams calldata params,
+        BalanceDelta delta,
+        bytes calldata
+    ) internal override returns (bytes4, int128) {
+        PoolId poolId = key.toId();
+        uint256 netIn = _netInput(delta, params.zeroForOne);
+        uint256 fee;
+        int128 unspecified;
+        if (params.amountSpecified < 0) {
+            fee = _takeExactInFee();
+        } else {
+            fee = RateCurve.feeExactOut(netIn, _rateFor(poolId, params.zeroForOne));
+            if (fee != 0) {
+                // External call: as in `_beforeSwap`, the `+fee` unspecified delta returned below credits back the
+                // hook's minted debit, so the hook ends the swap with no open delta (C-03).
+                poolManager.mint(address(this), _inputCurrency(key, params.zeroForOne).toId(), fee);
+                // netIn <= 2^127 (`_netInput`) and r <= 50,000 by SPEC 2.1, so fee <= netIn * r / PIPS + 1 < 2^123
+                // and the cast is safe.
+                // forge-lint: disable-next-line(unsafe-typecast)
+                unspecified = int128(int256(fee));
+            }
+        }
+        _recordSwap(poolId, params.zeroForOne ? Side.BID : Side.ASK, sender, netIn, fee);
+        return (this.afterSwap.selector, unspecified);
     }
 
     /// @notice Measures and prices the pool's current block, once, at the block's first `before*` callback.
@@ -299,9 +369,10 @@ contract LowtideHook is BaseHook, ILowtide {
     ///      close of the previous block (step 1) lands in Phase 4, and the expiry, young pointer and ghost walk of
     ///      step 4 in Phase 5. `S` starts at zero each block until the close carries it forward.
     /// @param key The pool key.
-    function _openBlock(PoolKey calldata key) internal {
-        PoolId poolId = key.toId();
-        if (_opens[poolId].blockNumber == block.number) return;
+    /// @return poolId The pool's id, so a caller that needs it does not hash the key again.
+    function _openBlock(PoolKey calldata key) internal returns (PoolId poolId) {
+        poolId = key.toId();
+        if (_opens[poolId].blockNumber == block.number) return poolId;
 
         // A storage pointer reads only the slots the open uses (bounds, targets), never the curator's.
         PoolConfig storage cfg = _configs[poolId];
@@ -470,6 +541,108 @@ contract LowtideHook is BaseHook, ILowtide {
     {
         uint256 zero = RateCurve.zeroRateDepth(target, thresholdBps);
         return zero > w ? zero - w : 1;
+    }
+
+    /// @notice Books one swap: `S_s += fee`, `V_s += N` while the ring is active, and `Surcharged` when charged.
+    /// @dev SPEC 6.3 and C-03. `V` lives in the ring record only, where exit pricing reads it; the ring is active for
+    ///      this block exactly when its ring slot holds this block's record. Both sums saturate at `2^128 - 1`
+    ///      instead of reverting, so bookkeeping can never block a swap (C-05).
+    /// @param poolId The pool.
+    /// @param side The side the swap consumed.
+    /// @param sender The swap's `sender`.
+    /// @param netIn Net input `N` the pool took, in the side's input currency.
+    /// @param fee Surcharge charged, in the same currency; zero when uncharged.
+    function _recordSwap(PoolId poolId, Side side, address sender, uint256 netIn, uint256 fee) internal {
+        if (fee != 0) {
+            OpenState storage open = _opens[poolId];
+            if (side == Side.BID) open.surchargeBid = _saturatingAdd(open.surchargeBid, fee);
+            else open.surchargeAsk = _saturatingAdd(open.surchargeAsk, fee);
+        }
+        // The ring index of block b is b % RING_SIZE (SPEC 3 step 6); nothing here is randomness.
+        // forge-lint: disable-next-line(weak-prng)
+        BlockRecord storage rec = _ring[poolId][block.number % RING_SIZE];
+        if (rec.blockNumber == block.number) {
+            if (side == Side.BID) rec.volumeBid = _saturatingAdd(rec.volumeBid, netIn);
+            else rec.volumeAsk = _saturatingAdd(rec.volumeAsk, netIn);
+        }
+        // The swap's only external calls before this event are the PoolManager's mint and view reads, neither of
+        // which calls back into this hook.
+        // forge-lint: disable-next-line(reentrancy-events)
+        if (fee != 0) emit Surcharged(poolId, side, sender, netIn, fee);
+    }
+
+    /// @notice The rate stored at this block's open for the side a swap consumes.
+    /// @dev SPEC 5.3: `r_bid` applies only to `zeroForOne` swaps, `r_ask` only to `oneForZero` swaps (C-01). Called
+    ///      after `_openBlock`, so the stored open is this block's.
+    /// @param poolId The pool.
+    /// @param zeroForOne The swap's direction.
+    /// @return The side's rate, in pips.
+    function _rateFor(PoolId poolId, bool zeroForOne) internal view returns (uint24) {
+        OpenState storage open = _opens[poolId];
+        return zeroForOne ? open.rateBid : open.rateAsk;
+    }
+
+    /// @notice The input currency of a swap: `currency0` for the bid side, `currency1` for the ask side.
+    /// @param key The pool key.
+    /// @param zeroForOne The swap's direction.
+    /// @return The currency the swapper pays.
+    function _inputCurrency(PoolKey calldata key, bool zeroForOne) internal pure returns (Currency) {
+        return zeroForOne ? key.currency0 : key.currency1;
+    }
+
+    /// @notice The base of the exact-input fee: `A = min(-amountSpecified, 2^128 - 1)` (SPEC 6.1).
+    /// @param amountSpecified The swap's specified amount; negative for exact input.
+    /// @return Gross input `A`, in the input currency, at most `2^128 - 1`.
+    function _feeBase(int256 amountSpecified) internal pure returns (uint256) {
+        // amountSpecified < 0, so -(amountSpecified + 1) is in [0, 2^255 - 1] and never overflows; adding 1 back in
+        // uint256 gives |amountSpecified| exactly.
+        uint256 grossIn = uint256(-(amountSpecified + 1)) + 1;
+        return grossIn > MAX_FEE_BASE ? MAX_FEE_BASE : grossIn;
+    }
+
+    /// @notice The net input the pool's swap took, from its delta: the input side's amount, negated.
+    /// @dev The delta has swapper-side signs, so the input amount is negative or zero. `int128` magnitudes are at
+    ///      most `2^127`, so the negation is done in `int256`.
+    /// @param delta The pool's swap delta.
+    /// @param zeroForOne The swap's direction.
+    /// @return Net input `N`, in the input currency.
+    function _netInput(BalanceDelta delta, bool zeroForOne) internal pure returns (uint256) {
+        int128 input = zeroForOne ? delta.amount0() : delta.amount1();
+        // A cast of a non-positive int128, negated in int256, is in [0, 2^127], so it fits uint256.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return input < 0 ? uint256(-int256(input)) : 0;
+    }
+
+    /// @notice `min(a + b, 2^128 - 1)` as a `uint128`.
+    /// @param a A stored sum, at most `2^128 - 1`.
+    /// @param b An amount below `2^128`.
+    /// @return The saturated sum.
+    function _saturatingAdd(uint128 a, uint256 b) internal pure returns (uint128) {
+        uint256 sum = uint256(a) + b;
+        // Capped at 2^128 - 1 first, so the cast is safe.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return uint128(sum > type(uint128).max ? type(uint128).max : sum);
+    }
+
+    /// @notice Holds the exact-input fee in transient storage until `afterSwap`.
+    /// @dev Assembly: one `tstore` to `EXACT_IN_FEE_SLOT` (Cancun, EIP-1153); the slot resets at the end of the
+    ///      transaction and `_takeExactInFee` clears it earlier.
+    /// @param fee The exact-input fee, in the input currency.
+    function _stashExactInFee(uint256 fee) private {
+        assembly ("memory-safe") {
+            tstore(EXACT_IN_FEE_SLOT, fee)
+        }
+    }
+
+    /// @notice Reads and clears the exact-input fee stashed by `beforeSwap`; zero when none was charged.
+    /// @dev Assembly: `tload` on `EXACT_IN_FEE_SLOT`, then `tstore(slot, 0)` when it held a fee, so the next swap in the
+    ///      transaction starts from zero (`test_C03_transientFeeClearedBetweenSwaps`); a zero slot needs no clear.
+    /// @return fee The exact-input fee, in the input currency.
+    function _takeExactInFee() private returns (uint256 fee) {
+        assembly ("memory-safe") {
+            fee := tload(EXACT_IN_FEE_SLOT)
+            if fee { tstore(EXACT_IN_FEE_SLOT, 0) }
+        }
     }
 
     /// @notice Rejects a config with any field outside its SPEC 2.1 bounds, naming the first in table order.
