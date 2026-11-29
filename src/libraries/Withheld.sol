@@ -32,16 +32,16 @@ library Withheld {
     /// @return w Decayed withheld depth, in the same currency.
     function decay(uint256 w0, uint256 elapsed, uint256 halfLife) internal pure returns (uint256 w) {
         if (elapsed == 0 || w0 == 0) return w0;
-        // Rounds up (SPEC 13, "Decay of W"): a larger magnitude is a smaller factor. elapsed * LN2_WAD_UP is below
-        // 2^64 * 2^60, far from overflow.
-        uint256 magnitude = FixedPointMathLib.mulDivUp(elapsed, LN2_WAD_UP, halfLife);
+        // Rounds up (SPEC 13, "Decay of W"): a larger magnitude is a smaller factor. elapsed < 2^64 and
+        // LN2_WAD_UP < 2^60, so elapsed * LN2_WAD_UP + halfLife is below 2^125 and native arithmetic is exact.
+        uint256 magnitude = (elapsed * LN2_WAD_UP + halfLife - 1) / halfLife;
         if (magnitude >= EXP_ZERO_MAGNITUDE_WAD) return 0;
         // magnitude < 42e18, so its negation fits int256; expWad of a negative argument lies in [0, 1e18], so the
         // cast back to uint256 is safe.
         // forge-lint: disable-next-line(unsafe-typecast)
         uint256 factor = uint256(FixedPointMathLib.expWad(-int256(magnitude)));
-        // Rounds down (SPEC 13, "Decay of W").
-        w = FixedPointMathLib.mulDiv(w0, factor, WAD);
+        // Rounds down (SPEC 13, "Decay of W"). w0 < 2^128 and factor <= 1e18 < 2^60, so the product is below 2^188.
+        w = w0 * factor / WAD;
     }
 
     /// @notice Both sides' withheld depth at `blockNumber`.

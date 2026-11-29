@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
-import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
-
 import {BPS} from "../types/LowtideTypes.sol";
 
 /// @title RateCurve
@@ -28,10 +26,11 @@ library RateCurve {
         uint256 den = target * (BPS - thresholdBps);
         uint256 scaled = priced * BPS;
         if (scaled >= den) return 0;
-        // Rounds down (SPEC 13, "Rate"). den - scaled <= den, so the result is at most maxRatePips < 2^24 and the
-        // cast is safe.
+        // Rounds down (SPEC 13, "Rate"). maxRatePips < 2^24 and den - scaled <= den < 2^143, so the product is below
+        // 2^167 and native arithmetic is exact; den - scaled <= den, so the result is at most maxRatePips and the cast
+        // is safe.
         // forge-lint: disable-next-line(unsafe-typecast)
-        ratePips = uint24(FullMath.mulDiv(maxRatePips, den - scaled, den));
+        ratePips = uint24(uint256(maxRatePips) * (den - scaled) / den);
     }
 
     /// @notice The least priced depth whose rate is zero: `ceil(T * (10_000 - thresholdBps) / 10_000)`.
