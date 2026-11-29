@@ -126,6 +126,18 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 
 ## P5: Exit pricing and receipts (Tue 1 Dec, morning)
 
+**Hand-off from the P4 session.** Read before planning.
+- Spec questions to settle in plan mode, before any code:
+  - **Forfeit against claimed earnings.** SPEC 8.2 subtracts a young amount's settled earnings from `owed`, but since P4 an owner can `claim` inside `k` blocks, so `owed` may already be zero. Decide whether the forfeit is capped at `owed` (the rest stays paid), whether `claim` withholds young lots' earnings until they age, or whether the refund delta takes the shortfall.
+  - **Forfeits and segments.** P4's `PositionLedger.settle` deletes segments the cursor has passed. "Every segment with `fromBlock >= l.addBlock` is reduced by `x`" (SPEC 8.2) can therefore only touch live segments. That is consistent, since deleted segments cover only settled entries, which the `owed` subtraction handles, but test it.
+  - **Receipts in `settle`.** SPEC 7.3 says `settle` updates the receipt, and D-06 says paging leaves the receipt unchanged. Both are deferred to this phase.
+- Constraints already in place:
+  - **Code size.** The hook is 22,108 bytes against EIP-170's 24,576, so about 2.5 KB remain. Start `ExitPricing` as a linked library, with its heavy functions `external`, as ADR-016 did for `BandMeter.walk` and `PositionLedger.settle`. Run `forge build --sizes` after each piece.
+  - **Entry indexes.** Entries already write their index into the ring record (`entryIndex`) when the ring is active. `V` is in the ring record (P3). `W` accrual exists as `Withheld.accrue` but is not wired. R-04 and R-05 land here.
+  - **Carried surcharge.** Carried surcharge goes to the next exact open (SPEC 3 step 1, 14.11). Forfeits add to `S_s(b)` the same way.
+  - **Handler.** `LowtideHandler` tracks positions in `ReferenceLedger` with a liquidity history that ignores lots. Young-exit forfeits will change earnings, so the oracle must model them, or D-05 will fail.
+- The P4 hand-off's working practice still applies: one heavy job at a time on the 4 GB machine; halmos, deep invariants, diff and mutation on CI; `vm.getBlockNumber()` in tests; delete stale persisted invariant failures; fix earlier phases from the `cache/chore-wt` worktree.
+
 **Goal.** Young exits pay exactly the discount they created and forfeit what they earned; receipts record it all.
 **Spec.** 8, 9, 10.
 **Deliverables.**
