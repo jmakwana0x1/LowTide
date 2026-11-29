@@ -57,9 +57,9 @@ contract RateSymbolic is SymTest, Test {
         assertEq(r == 0, atOrAbove || underOnePip);
     }
 
-    /// @notice Property R-02: the rate is non-increasing in `P`, equals `maxRatePips` at `P = 0`, and never exceeds
-    ///         `maxRatePips`.
-    function check_R02_rateMonotoneBounded() public pure {
+    /// @notice Property R-02, first half: the rate is non-increasing in `P`.
+    /// @dev Split from the bound so each proof carries at most two symbolic divisions within the solver budget.
+    function check_R02_rateMonotone() public pure {
         (uint16 thresholdBps, uint24 maxRatePips) = _curve();
         uint256 p1 = svm.createUint(AMOUNT_BITS, "p1");
         uint256 p2 = svm.createUint(AMOUNT_BITS, "p2");
@@ -68,14 +68,28 @@ contract RateSymbolic is SymTest, Test {
 
         uint24 r1 = RateCurve.rate(p1, target, thresholdBps, maxRatePips);
         uint24 r2 = RateCurve.rate(p2, target, thresholdBps, maxRatePips);
-        uint24 r0 = RateCurve.rate(0, target, thresholdBps, maxRatePips);
 
         assertGe(r1, r2);
-        assertLe(r1, maxRatePips);
+    }
+
+    /// @notice Property R-02, second half: the rate never exceeds `maxRatePips` and equals it at `P = 0`.
+    function check_R02_rateBounded() public pure {
+        (uint16 thresholdBps, uint24 maxRatePips) = _curve();
+        uint256 priced = svm.createUint(AMOUNT_BITS, "priced");
+        uint256 target = svm.createUint(AMOUNT_BITS, "target");
+        vm.assume(target > 0);
+
+        uint24 r = RateCurve.rate(priced, target, thresholdBps, maxRatePips);
+        uint24 r0 = RateCurve.rate(0, target, thresholdBps, maxRatePips);
+
+        assertLe(r, maxRatePips);
         assertEq(r0, maxRatePips);
     }
 
     /// @notice Property R-06: decay never exceeds its input.
+    /// @dev `expWad` on a symbolic exponent exceeds the default 60 s assertion budget, so this check takes five
+    ///      minutes on the CI runner.
+    /// @custom:halmos --solver-timeout-assertion 300000
     function check_R06_decayBounded() public pure {
         uint256 w0 = svm.createUint(AMOUNT_BITS, "w0");
         uint256 elapsed = svm.createUint(ELAPSED_BITS, "elapsed");

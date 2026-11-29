@@ -24,7 +24,7 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 | ID | Property | Engines | Test | Phase |
 |---|---|---|---|---|
 | R-01 | The rate is zero whenever `P >= T * (1 - s0)`; below that it is `floor(maxRatePips * num / den)`, so it is nonzero exactly when `maxRatePips * num >= den`, with `den = T * (10_000 - s0)` and `num = den - P * 10_000` (SPEC 5.3, 13). | H, U, F | `check_R01_zeroAtOrAboveThreshold`, `testFuzz_R01_zeroAtOrAboveThreshold`, `test_R01_appendixB1Rates`, `test_R01_shortSidePricedFromMeasuredDepth`, `test_R01_openedEventFields` | 2 |
-| R-02 | The rate is non-increasing in `P`, equals `maxRatePips` at `P = 0`, and never exceeds it. | H, F | `check_R02_rateMonotoneBounded`, `testFuzz_R02_rateMonotoneBounded` | 2 |
+| R-02 | The rate is non-increasing in `P`, equals `maxRatePips` at `P = 0`, and never exceeds it. | H, F | `check_R02_rateMonotone`, `check_R02_rateBounded`, `testFuzz_R02_rateMonotoneBounded` | 2 |
 | R-03 | Every swap in a block sees the rate stored at that block's open. | I, U, C | `invariant_R03_rateFixedPerBlock`, `test_R03_laterSwapSeesStoredRate` | 2 (I, U), 6 (C) |
 | R-04 | An aged withdrawal leaves priced depth unchanged at the next open when the price has not moved, before decay. | U, I | `test_R04_agedWithdrawalNeutral`, `invariant_R04_withdrawalNeverRaisesRate` | 5 |
 | R-05 | A young withdrawal returns priced depth to its level before that liquidity arrived and never adds to `W`. | U, I | `test_R05_youngWithdrawalNeutral` | 5 |
