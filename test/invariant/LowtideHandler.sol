@@ -36,6 +36,8 @@ contract LowtideHandler is Books {
     int24 internal constant RANGE_SPACINGS = 40;
     /// @notice Most blocks one `roll` advances.
     uint256 internal constant MAX_ROLL = 3;
+    /// @notice Size of the constructor's seed swap on the thin ask, in token1: surcharged, inside the young window.
+    int256 internal constant SEED_SWAP = 1e21;
 
     /// @notice Fees observed in token0 (bid side), from the hook's ERC-6909 balance.
     uint256 public ghost_fees0;
@@ -84,6 +86,11 @@ contract LowtideHandler is Books {
         _newRegisteredPool(DEFAULT_BAND_BPS, DEFAULT_TICK_SPACING, SQRT_PRICE_1_1);
         _thinAsk();
         _observeOpen();
+        // Seed one surcharged swap in a ring-active block, through the same checks as any trade, so every run starts
+        // with nonzero custody, S and V: a run whose LPs refill the ask before any swap would otherwise check C-03
+        // only against zeros.
+        vm.roll(vm.getBlockNumber() + 1);
+        _trade(false, -SEED_SWAP);
     }
 
     // ------------------------------------------------------------------------------------------------ traders
@@ -215,8 +222,8 @@ contract LowtideHandler is Books {
     /// @param volumeBefore `V` on that side before the swap, zero when the slot held no record for this block.
     /// @param poolIn The pool's input, in the input currency.
     function _checkVolume(bool zeroForOne, uint256 volumeBefore, uint256 poolIn) internal {
-        BlockRecord memory rec = hook.blockRecordOf(bookId, block.number);
-        if (rec.blockNumber != block.number) return;
+        BlockRecord memory rec = hook.blockRecordOf(bookId, vm.getBlockNumber());
+        if (rec.blockNumber != vm.getBlockNumber()) return;
         ghost_volumeChecks++;
         if (_ringVolume(zeroForOne) != volumeBefore + poolIn) ghost_volumeMismatches++;
     }
@@ -225,7 +232,7 @@ contract LowtideHandler is Books {
     /// @param zeroForOne True for the bid side.
     /// @return `V`, in the side's input currency.
     function _ringVolume(bool zeroForOne) internal view returns (uint256) {
-        BlockRecord memory rec = hook.blockRecordOf(bookId, block.number);
+        BlockRecord memory rec = hook.blockRecordOf(bookId, vm.getBlockNumber());
         return zeroForOne ? rec.volumeBid : rec.volumeAsk;
     }
 

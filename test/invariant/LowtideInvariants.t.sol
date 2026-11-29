@@ -70,6 +70,7 @@ contract LowtideInvariants is Test {
     ///         block changes all happened.
     function afterInvariant() public view {
         assertGt(handler.ghost_swaps(), 0, "vacuous: no swaps");
+        // The constructor's seed swap is surcharged in a ring-active block, so every run has a charge and a V check.
         assertGt(handler.ghost_charged(), 0, "vacuous: no surcharged swaps");
         assertGt(handler.ghost_volumeChecks(), 0, "vacuous: no swap in a ring-active block");
         assertGt(handler.ghost_adds(), 0, "vacuous: no adds");
