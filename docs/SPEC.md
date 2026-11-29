@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.7, 2026-11-28. Status: normative.
+Version 1.1.8, 2026-11-29. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -123,7 +123,7 @@ The rate is zero until the shortfall `1 - P/T` exceeds the threshold, then rises
 
 ### 6.1 Exact input (`amountSpecified < 0`) on a side with `r > 0`
 
-`A = -amountSpecified`, `fee = ceil(A * r / (PIPS + r))`, waived to zero if `fee >= A`. `beforeSwap` returns `toBeforeSwapDelta(int128(fee), 0)`, so the pool swaps `A - fee`, and the hook settles its delta with `poolManager.mint(address(this), inputCurrency.toId(), fee)`. The fee is `r` applied to the net input that reaches the pool when the swap fills. It is fixed from `A` at `beforeSwap`, because v4 lets a hook charge the input currency of an exact-input swap only there (`afterSwap` returns its delta in the output currency); a swap that stops at its price limit still pays the whole fee (section 14).
+`A = min(-amountSpecified, 2^128 - 1)`, `fee = ceil(A * r / (PIPS + r))`, waived to zero if `fee >= A`. The cap keeps the fee within the `int128` the hook returns: v4 settles in `int128`, so no swapper can pay for a larger input, and capping rather than waiving means an inflated `amountSpecified` cannot dodge the fee. `beforeSwap` returns `toBeforeSwapDelta(int128(fee), 0)`, so the pool swaps `A - fee`, and the hook settles its delta with `poolManager.mint(address(this), inputCurrency.toId(), fee)`. The fee is `r` applied to the net input that reaches the pool when the swap fills. It is fixed from `A` at `beforeSwap`, because v4 lets a hook charge the input currency of an exact-input swap only there (`afterSwap` returns its delta in the output currency); a swap that stops at its price limit still pays the whole fee (section 14).
 
 ### 6.2 Exact output (`amountSpecified > 0`) on a side with `r > 0`
 
@@ -131,13 +131,13 @@ The rate is zero until the shortfall `1 - P/T` exceeds the threshold, then rises
 
 ### 6.3 Bookkeeping
 
-`S_s(b) += fee`. When the ring is active, `V_s(b) += N` for every swap on side `s`, surcharged or not, in the ring record, which is where exit pricing reads it (the open state holds no `V`). `N` is the net input that actually reached the pool, read from the swap's `BalanceDelta` in `afterSwap` for both swap types. For a surcharged swap, emit `Surcharged(poolId, side, sender, N, fee)`.
+`S_s(b) += fee`. When the ring is active, `V_s(b) += N` for every swap on side `s`, surcharged or not, in the ring record, which is where exit pricing reads it (the open state holds no `V`). `N` is the net input that actually reached the pool, read from the swap's `BalanceDelta` in `afterSwap` for both swap types. For a surcharged swap, emit `Surcharged(poolId, side, sender, N, fee)`. `S` and `V` are stored as `uint128` and saturate at `2^128 - 1` rather than revert, so bookkeeping never blocks a swap; custody can exceed `S` only after `2^128` base units of fees in one block.
 
 Sign conventions are verified, not assumed: tests assert that an exact-input swapper pays exactly `A`, an exact-output swapper receives exactly `amountSpecified`, the pool receives exactly the net input, and the hook's ERC-6909 balance rises by exactly `fee` (properties C-02 and C-03).
 
 ### 6.4 Never charged
 
-Swaps on a side whose rate is zero, swaps whose fee would consume the whole input, donations, and liquidity actions, except the young-exit refund of section 8.
+Swaps on a side whose rate is zero, swaps whose fee would consume the whole input, exact-output swaps whose net input is zero (they cross only empty liquidity up to their limit), donations, and liquidity actions, except the young-exit refund of section 8.
 
 ## 7. Distribution
 
@@ -324,7 +324,7 @@ Bunni v2 lost about $8.4M in September 2025 to rounding directions that were saf
 7. Fee-on-transfer and rebasing tokens are unsupported.
 8. Settlement costs one entry read per surcharged block since the position last settled, paged. Appendix A removes that cost.
 9. `createPool` is permissionless and a `PoolKey` initializes once, so the first caller fixes a key's config and starting price. A squatter can bind the canonical pair, fee and spacing to a config within the SPEC 2.1 bounds that the intended curator would not choose. The bounds cap the damage at `maxRatePips` of 5%. Integrators and LPs read `configOf(poolId)` before routing or providing liquidity, and a curator can register the same pair under another fee or spacing.
-10. An exact-input swap that stops at its price limit pays the surcharge on its full specified input `A`, not on the smaller input that filled (section 6.1). v4 offers no input-currency delta after an exact-input swap. Routers that quote with price limits can swap exact output instead, which pays only on what fills.
+10. An exact-input swap that stops at its price limit pays the surcharge on its full specified input `A`, not on the smaller input that filled (section 6.1). v4 offers no input-currency delta after an exact-input swap. A swap-to-price call (a huge `amountSpecified` stopped by its limit) on a short side therefore owes a fee it cannot settle and reverts, though the bare pool would accept it (property C-05 states the exception). Routers and rebalancers that swap to a price, or quote with limits, should swap exact output, which pays only on what fills.
 
 ## 15. Amending this spec
 
