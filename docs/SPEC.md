@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.10, 2026-11-29. Status: normative.
+Version 1.1.11, 2026-11-29. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -198,7 +198,7 @@ For a young amount `x` from lot `l`, for each side:
 
 `F_s = sum over entries e with l.addBlock < block(e) < b of floor(c(x, range, block(e), s) * w_s(e) / RATE_SCALE)`.
 
-The entries are found through the entry indexes stored in the ring records, so the scan is bounded by `k`. This is the section 7.1 formula on the same entries, so it equals exactly what `x` earned. The settled part is subtracted from `owed`; every segment with `fromBlock >= l.addBlock` is reduced by `x`, so the unsettled part is never credited and `x` is excluded from block `b`'s own entry; and `F_s` is added to `S_s(b)`, so it is redistributed to the liquidity present at block `b`'s open.
+The entries are found through the entry indexes stored in the ring records, so the scan is bounded by `k`. This is the section 7.1 formula on the same entries, so it equals exactly what `x` earned. The settled part is subtracted from `owed` up to what is still owed; whatever of it the owner has already claimed is taken from the removal's withdrawn tokens through `afterRemoveLiquidityReturnDelta`, in the side's own currency first and the remainder converted at the removal block's open price `p_b` with the rounding of section 8.3, and anything still uncollectable is waived, so a removal never reverts and a young exit keeps nothing it earned. Every segment with `fromBlock >= l.addBlock` is reduced by `x`, so the unsettled part is never credited and `x` is excluded from block `b`'s own entry; and `F_s` is added to `S_s(b)`, so it is redistributed to the liquidity present at block `b`'s open.
 
 ### 8.3 Refund
 
@@ -244,8 +244,8 @@ struct Receipt {
     uint64 firstBlock;            // block of the position's first add
     uint64 lastChangeBlock;       // block of the latest liquidity change
     uint32 entriesPresent;        // entries in which the position had nonzero contribution
-    uint128 earned0;              // settled earnings, token0 (bid side), net of forfeits
-    uint128 earned1;              // settled earnings, token1 (ask side), net of forfeits
+    uint128 earned0;              // settled earnings, token0 (bid side), gross; net is earned0 - forfeited0
+    uint128 earned1;              // settled earnings, token1 (ask side), gross; net is earned1 - forfeited1
     uint128 suppliedBid;          // sum of bid contributions over entries with w_bid > 0
     uint128 suppliedAsk;          // sum of ask contributions over entries with w_ask > 0
     uint128 addedInShortfallBid;  // contribution of liquidity added while r_bid > 0
@@ -259,7 +259,7 @@ struct Receipt {
 }
 ```
 
-Every field is cumulative and never decreases (property E-01). `receiptOf(positionKey)` returns settled values; `pendingReceipt(positionKey, maxEntries)` is a view that includes unsettled entries. Contracts that gate on receipts call `settle` first and compare two snapshots, never a single reading.
+Every field is cumulative and never decreases (property E-01). `receiptOf(poolId, positionKey)` returns settled values; `pendingReceipt(poolId, positionKey, maxEntries)` is a view that includes unsettled entries. A position is identified by its pool and its v4 position key, as for `settle` (section 7.3). Contracts that gate on receipts call `settle` first and compare two snapshots, never a single reading.
 
 ## 10. Consumer: `ReceiptGatedIncentives`
 
