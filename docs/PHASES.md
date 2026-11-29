@@ -84,6 +84,8 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 
 ## P3: Collection (Sun 29 Nov)
 
+**Status:** done (226e1ee)
+
 **Goal.** The surcharge is charged exactly, only on the short side, and custodied as ERC-6909 claims.
 **Spec.** 6.
 **Deliverables.**
