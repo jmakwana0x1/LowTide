@@ -98,6 +98,8 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 
 ## P4: Distribution (Mon 30 Nov)
 
+**Status:** done (82afbfe)
+
 **Hand-off from the P3 session.** Read before planning.
 - Design points to settle in plan mode:
   - **Claim ownership needs the PositionManager address.** `claim` checks `ownerOf` on the PositionManager (SPEC 7.4), so the hook needs that address, for example as a constructor immutable. That changes the constructor, the mined address and `LowtideFixture._deployHook`.
