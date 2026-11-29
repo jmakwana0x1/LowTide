@@ -42,7 +42,7 @@ docs/          Spec, properties, phases, testing, decisions, threat model, prior
 
 ## 2. Contract boundaries
 
-`LowtideHook` is the only contract that holds funds or state. Libraries are `internal`, so the hook is one deployed unit with no external library calls. `ReceiptGatedIncentives` is a separate contract that only reads `IDepthReceipt` and holds the sponsor's budget.
+`LowtideHook` is the only contract that holds funds or state. Libraries are `internal` except `BandMeter.walk` and `PositionLedger.settle`, which are linked and reached by `delegatecall` against the hook's storage to keep its runtime code under EIP-170 (ADR-016); they hold nothing. `ReceiptGatedIncentives` is a separate contract that only reads `IDepthReceipt` and holds the sponsor's budget.
 
 Dependencies, pinned by commit in `foundry.lock`: `Uniswap/v4-core`, `Uniswap/v4-periphery` (`HookMiner`), `OpenZeppelin/uniswap-hooks` v1.1.1 (`BaseHook`, `SafeCallback`), `Vectorized/solady` (`FixedPointMathLib.sqrt` for `stepBound`), `foundry-rs/forge-std`, `a16z/halmos-cheatcodes`, `Recon-Fuzz/chimera`.
 

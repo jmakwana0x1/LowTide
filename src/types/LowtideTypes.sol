@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+
 /// @dev Global constant: steps per side the meter may take (SPEC 2.2). Registration guarantees a full walk
 ///         fits, so the capped branch of the meter is unreachable on a registered pool (property M-03).
 uint256 constant MAX_WALK_STEPS = 32;
@@ -162,4 +164,64 @@ struct WithheldState {
     uint128 bid;
     uint128 ask;
     uint64 lastBlock;
+}
+
+/// @notice The record of a closed block that collected surcharge (SPEC 1 "Entry", SPEC 3 step 1).
+/// @dev Three slots: the header packs the block and its open price; then the two entry rates. A position earns
+///      `floor(c * w / RATE_SCALE)` per side from it (SPEC 7.1).
+/// @param blockNumber Block `q` the entry closes, in blocks.
+/// @param sqrtPriceX96 Open price `p_q`, as sqrtPriceX96; with `bandBps` it fixes the band of `q`.
+/// @param wBid Bid entry rate `w_bid = floor(S_bid * RATE_SCALE / D_bid)`, token0 per unit of bid depth, scaled.
+/// @param wAsk Ask entry rate `w_ask = floor(S_ask * RATE_SCALE / D_ask)`, token1 per unit of ask depth, scaled.
+struct Entry {
+    uint48 blockNumber;
+    uint160 sqrtPriceX96;
+    uint256 wBid;
+    uint256 wAsk;
+}
+
+/// @notice A position's liquidity from one block on (SPEC 7.2).
+/// @dev One slot. For an entry at block `q`, the position's liquidity at the open of `q` is the last segment with
+///      `fromBlock < q`, so liquidity added in `q` itself earns nothing from `q` (D-03).
+/// @param fromBlock Block of the change, in blocks.
+/// @param liquidity Liquidity after the change, read from the PoolManager, in liquidity units.
+struct Segment {
+    uint48 fromBlock;
+    uint128 liquidity;
+}
+
+/// @notice What the hook records about a position at its first add (ARCHITECTURE 3).
+/// @param tickLower Lower tick of the range.
+/// @param tickUpper Upper tick of the range.
+/// @param sender The `sender` the PoolManager reported: the PositionManager or a direct caller (SPEC 7.4).
+/// @param salt The position's salt; the PositionManager token id for its positions.
+struct PositionMeta {
+    int24 tickLower;
+    int24 tickUpper;
+    address sender;
+    bytes32 salt;
+}
+
+/// @notice What a position is owed and can claim, per currency (SPEC 7.3, 7.4).
+/// @param owed0 Owed in token0 (bid-side earnings).
+/// @param owed1 Owed in token1 (ask-side earnings).
+struct Owed {
+    uint128 owed0;
+    uint128 owed1;
+}
+
+/// @notice A position's place in the entry list and in its own segments, in one slot (SPEC 7.2, 7.3).
+/// @param nextEntry Index of the next entry `settle` processes.
+/// @param firstSegment Index of the first segment settlement has not deleted.
+struct LedgerCursor {
+    uint64 nextEntry;
+    uint64 firstSegment;
+}
+
+/// @notice A registered pool's currencies, which a claim pays out in (SPEC 7.4).
+/// @param currency0 The pool's currency0, the bid side's input.
+/// @param currency1 The pool's currency1, the ask side's input.
+struct PoolCurrencies {
+    Currency currency0;
+    Currency currency1;
 }

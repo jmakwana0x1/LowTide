@@ -45,14 +45,14 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 
 | ID | Property | Engines | Test | Phase |
 |---|---|---|---|---|
-| D-01 | Per currency, `collected = claimed + owed + pending + open + dust`, with `0 <= dust <= sum over closed (block, side) pairs e with S > 0 and exact nonzero D of (n_e + ceil(D_e / 2^96) + ceil(S_e * (k_e + n_e) / D_e) - 1)`, where `n_e` is the positions with liquidity in the band and `k_e` the walk's steps (SPEC 7.5). | I, C, H (ledger model), X | `invariant_D01_conservation`, `invariant_D01_ledgerModel` (Halmos), `test_D01_dustBelowBound`, `test_D01_dustBoundAboveRateScale` (reference) | 4 |
-| D-02 | The hook's ERC-6909 balance per currency is at least `owed + pending + open`. | I, C | `invariant_D02_solvency` | 4 |
-| D-03 | A position with zero liquidity at the open of block `q` earns nothing from `q`; same-block JIT earns zero. | I, C | `invariant_D03_presentAtOpen` | 4 |
-| D-04 | Two positions present at an open earn in the ratio of their contributions, within one unit. | F | `testFuzz_D04_proRata` | 4 |
-| D-05 | Every position's settled earnings equal the brute-force reference over entries and segments. | I, X | `invariant_D05_matchesOracle`, `testDiff_D05_matchesReference` | 4 |
+| D-01 | Per currency, `collected = claimed + owed + pending + open + dust`, with `0 <= dust <= sum over closed (block, side) pairs e with S > 0 and exact nonzero D of (n_e + ceil(D_e / 2^96) + ceil(S_e * (k_e + n_e) / D_e) - 1)`, where `n_e` is the positions with liquidity in the band and `k_e` the walk's steps (SPEC 7.5). | I, C, H (ledger model), X | `invariant_D01_conservation` (per call, without `pending`), the identity with `pending` and the dust bound in `LowtideInvariants.afterInvariant`, `invariant_D01_ledgerModel` (Halmos, P6), `test_D01_dustBelowBound`, `test_D01_dustBoundAboveRateScale` (reference) | 4 |
+| D-02 | The hook's ERC-6909 balance per currency is at least `owed + pending + open`. | I, C | `invariant_D02_solvency` (per call, without `pending`), the full check with `pending` in `LowtideInvariants.afterInvariant` | 4 |
+| D-03 | A position with zero liquidity at the open of block `q` earns nothing from `q`; same-block JIT earns zero. | I, C, U | `invariant_D03_presentAtOpen`, `test_D03_jitEarnsNothing` | 4 |
+| D-04 | Two positions present at an open earn in the ratio of their contributions, within one unit. | F, U | `testFuzz_D04_proRata`, `test_D04_appendixB3Distribution` | 4 |
+| D-05 | Every position's settled earnings equal the brute-force reference over entries and segments. | I, X, U | `invariant_D05_matchesOracle` (Solidity oracle; shares `contributionAt` with `src/`), `testDiff_D05_matchesReference` (Python reference, independent of `src/`), `test_D05_closeAppendsEntryAndSettles` | 4 |
 | D-05b | Stretch: accelerator credit equals entry-list credit within the number of entries processed, and never exceeds the real-valued credit. | I, X | `invariant_D05b_acceleratorEqualsEntryList` | S1 |
-| D-06 | Any sequence of page sizes yields the same earnings and receipt as one full settlement. | F | `testFuzz_D06_pagingInvariant` | 4 |
-| D-07 | Adds and removals succeed with any number of unsettled entries. | I | `invariant_D07_changesNeverWait` | 4 |
+| D-06 | Any sequence of page sizes yields the same earnings and receipt as one full settlement. | F | `testFuzz_D06_pagingInvariant`, `test_D06_pagingAcrossSegments` | 4 |
+| D-07 | Adds and removals succeed with any number of unsettled entries. | I, U | `invariant_D07_changesNeverWait`, `test_D07_changesNeverWaitForSettlement` | 4 |
 
 ## X: exit pricing (SPEC 8)
 
@@ -81,9 +81,9 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 |---|---|---|---|---|
 | S-01 | The mined address validates against the permission table, and removing any single flag breaks a named test. | U | `test_S01_permissionsValidate`, `test_S01_eachFlagRequired` | 0 |
 | S-02 | Only `createPool` can initialize a pool on this hook, only the PoolManager can call hook callbacks, and `createPool` binds a pool only when every SPEC 2.3 check passes, each failing with its named error. | U | `test_S02_directInitializeReverts`, `test_S02_onlyPoolManager`, `test_S02_createPool*` | 0 |
-| S-03 | Only the PositionManager owner of `salt`, or the sender for other positions, can claim; `hookData` never changes identity. | U, F | `testFuzz_S03_onlyOwnerClaims` | 4 |
+| S-03 | Only the PositionManager owner of `salt`, or the sender for other positions, can claim; `hookData` never changes identity. | U, F | `testFuzz_S03_onlyOwnerClaims`, `test_S03_directSenderOwnsItsPosition`, `test_S03_sameKeyTwoPoolsAreTwoPositions`, `test_S03_claimInsideUnlock` | 4 |
 | S-04 | Each rounding site follows SPEC 13 at its boundary values. | H, F | `check_S04_*` per site | 1 to 5 |
-| S-05 | `claim` cannot be re-entered, and `unlockCallback` accepts only the PoolManager. | U | `test_S05_claimNonReentrant` | 4 |
+| S-05 | `claim` cannot be re-entered, and `unlockCallback` accepts only the PoolManager. | U | `test_S05_claimNonReentrant`, `test_S05_unlockCallbackOnlyPoolManager` | 4 |
 
 ## G: budgets (ARCHITECTURE 5)
 

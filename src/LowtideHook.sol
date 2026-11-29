@@ -9,6 +9,14 @@ pragma solidity 0.8.26;
 //   _youngUntil  mapping(PoolId => uint64), 1 slot per pool              SPEC 3 step 4, 8.1. Written by adds.
 //   transient    EXACT_IN_FEE_SLOT, 1 transient slot                     SPEC 6.1, 6.3. The exact-input fee, carried from
 //                                                                        `beforeSwap` to `afterSwap` of one swap, then cleared.
+//   _entries     mapping(PoolId => Entry[]), 3 slots per entry           SPEC 3 step 1, 7. Appended by the block close.
+//   _positions   mapping(ledgerId => PositionMeta), 2 slots per position SPEC 7.3. Written at a position's first add.
+//   _segments    mapping(ledgerId => Segment[]), 1 slot per segment      SPEC 7.2. Appended by liquidity changes.
+//   _cursors     mapping(ledgerId => LedgerCursor), 1 slot per position  SPEC 7.3. Advanced by settlement.
+//   _owed        mapping(ledgerId => Owed), 1 slot per position          SPEC 7.3, 7.4. Credited by settle, zeroed by claim.
+//   _currencies  mapping(PoolId => PoolCurrencies), 2 slots per pool     SPEC 7.4. Written once by `createPool`.
+//   transient    OpenZeppelin ReentrancyGuardTransient slot              SPEC 7.4, S-05. Held for the length of `claim`.
+//   ledgerId is keccak256(abi.encode(poolId, positionKey)): v4 position keys are unique only within a pool.
 
 import {BaseHook} from "@openzeppelin/uniswap-hooks/src/base/BaseHook.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -16,6 +24,7 @@ import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {BalanceDelta, BalanceDeltaLibrary} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {
     BeforeSwapDelta,
@@ -27,17 +36,27 @@ import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 
+import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {Position as V4Position} from "@uniswap/v4-core/src/libraries/Position.sol";
+
 import {ILowtide} from "./interfaces/ILowtide.sol";
 import {BandEdges} from "./libraries/BandEdges.sol";
 import {BandMeter} from "./libraries/BandMeter.sol";
+import {EntryLog} from "./libraries/EntryLog.sol";
+import {PositionLedger} from "./libraries/PositionLedger.sol";
 import {RateCurve} from "./libraries/RateCurve.sol";
 import {Withheld as WithheldLib} from "./libraries/Withheld.sol";
 import {
     BlockRecord,
     ConfigField,
     DeclineReason,
+    Entry,
+    FLAG_EXACT_ASK,
     FLAG_EXACT_BID,
     FLAG_PROVEN_BID,
+    LedgerCursor,
     MAX_BAND_BPS,
     MAX_HALF_LIFE_BLOCKS,
     MAX_MAX_RATE_PIPS,
@@ -50,8 +69,12 @@ import {
     MIN_MIN_STAY_BLOCKS,
     NO_ENTRY,
     OpenState,
+    Owed,
     PoolConfig,
+    PoolCurrencies,
+    PositionMeta,
     RING_SIZE,
+    Segment,
     Side,
     WithheldState
 } from "./types/LowtideTypes.sol";
@@ -60,10 +83,12 @@ import {
 /// @notice Uniswap v4 hook that prices and pays for executable depth within a band around the block-open price.
 /// @dev The SPEC 11 permission table, pool binding through `createPool` (SPEC 2.3), and the open (SPEC 3): the
 ///      first `before*` callback of each block measures the band once and prices both sides for the block
-///      (SPEC 4, 5). Callbacks return neutral deltas until collection, distribution and exit pricing arrive in
-///      Phases 3 to 5 behind the same entrypoints.
-contract LowtideHook is BaseHook, ILowtide {
+///      (SPEC 4, 5). Swaps on a short side pay the surcharge through return deltas into ERC-6909 claims (SPEC 6);
+///      each closed block becomes an entry that positions present at its open settle and claim (SPEC 7). Exit pricing
+///      and receipts arrive in Phase 5 behind the same entrypoints.
+contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILowtide {
     using StateLibrary for IPoolManager;
+    using TransientStateLibrary for IPoolManager;
     using CurrencyLibrary for Currency;
 
     /// @notice Transient slot holding the exact-input fee between `beforeSwap` and `afterSwap` of one swap.
@@ -119,11 +144,130 @@ contract LowtideHook is BaseHook, ILowtide {
     ///      while `block.number < _youngUntil` (SPEC 3 step 4).
     mapping(PoolId poolId => uint64 blockNumber) internal _youngUntil;
 
-    /// @notice Deploys the hook against a PoolManager.
+    /// @notice The v4 PositionManager whose NFT owners claim its positions (SPEC 7.4).
+    address public immutable positionManager;
+
+    /// @notice Each pool's entries, one per closed surcharged block, in block order (SPEC 3 step 1, 7).
+    mapping(PoolId poolId => Entry[] entries) internal _entries;
+
+    /// @notice Each position's record, keyed by `_ledgerId(poolId, positionKey)` (SPEC 7.3).
+    /// @dev Written at the position's first add; `sender == address(0)` means unknown.
+    mapping(bytes32 ledgerId => PositionMeta meta) internal _positions;
+
+    /// @notice Each position's liquidity segments, oldest first; settlement deletes those it has passed (SPEC 7.2).
+    mapping(bytes32 ledgerId => Segment[] segments) internal _segments;
+
+    /// @notice Each position's settlement cursor and first live segment, in one slot.
+    mapping(bytes32 ledgerId => LedgerCursor cursor) internal _cursors;
+
+    /// @notice Each registered pool's currencies, recorded at `createPool`, which claims pay out in.
+    mapping(PoolId poolId => PoolCurrencies currencies) internal _currencies;
+
+    /// @notice What each position is owed and can claim, per currency (SPEC 7.3, 7.4).
+    mapping(bytes32 ledgerId => Owed owed) internal _owed;
+
+    /// @notice Deploys the hook against a PoolManager and the PositionManager whose positions it pays.
     /// @dev BaseHook validates that this contract's address carries exactly the `getHookPermissions` flags
     ///      (property S-01), so a deployment at an unmined address reverts here.
     /// @param manager The v4 PoolManager this hook serves.
-    constructor(IPoolManager manager) BaseHook(manager) {}
+    /// @param positionManager_ The v4 PositionManager; its NFT owners claim its positions (SPEC 7.4, S-03).
+    constructor(IPoolManager manager, address positionManager_) BaseHook(manager) {
+        positionManager = positionManager_;
+    }
+
+    /// @inheritdoc ILowtide
+    function settle(PoolId poolId, bytes32 positionKey, uint256 maxEntries)
+        external
+        returns (uint256 earned0, uint256 earned1)
+    {
+        (earned0, earned1) = _settle(poolId, positionKey, maxEntries);
+    }
+
+    /// @inheritdoc ILowtide
+    /// @dev SPEC 7.4. Checks the owner first (S-03), settles, zeroes `owed`, then pays inside a PoolManager unlock:
+    ///      `unlockCallback` burns the hook's ERC-6909 claims and takes the tokens to `to`, so the hook ends with no
+    ///      open delta. `nonReentrant` (S-05) covers the whole call, including the payout transfers.
+    function claim(PoolId poolId, bytes32 positionKey, address to, uint256 maxEntries)
+        external
+        nonReentrant
+        returns (uint256 amount0, uint256 amount1)
+    {
+        bytes32 id = _ledgerId(poolId, positionKey);
+        PositionMeta storage meta = _positions[id];
+        if (meta.sender == address(0) || msg.sender != _ownerOf(meta)) revert NotPositionOwner();
+        _settle(poolId, positionKey, maxEntries);
+        Owed storage owed = _owed[id];
+        (amount0, amount1) = (owed.owed0, owed.owed1);
+        if (amount0 == 0 && amount1 == 0) return (amount0, amount1);
+        (owed.owed0, owed.owed1) = (0, 0);
+        PoolCurrencies storage c = _currencies[poolId];
+        // Read only the currencies being paid: a one-sided claim skips the other slot.
+        Currency c0 = amount0 != 0 ? c.currency0 : Currency.wrap(address(0));
+        Currency c1 = amount1 != 0 ? c.currency1 : Currency.wrap(address(0));
+        if (poolManager.isUnlocked()) {
+            // Already inside the caller's unlock (a router that owns the position): pay in place. Burn credits and take
+            // debits the hook's delta by the same amount, so the caller's unlock still settles.
+            if (amount0 != 0) _payOut(c0, to, amount0);
+            if (amount1 != 0) _payOut(c1, to, amount1);
+        } else {
+            // External call: the PoolManager calls back `unlockCallback`, which only burns this hook's claims and takes
+            // exactly the owed amounts; `owed` is already zero, so nothing here can be paid twice.
+            poolManager.unlock(abi.encode(c0, c1, to, amount0, amount1));
+        }
+        emit Claimed(poolId, positionKey, to, amount0, amount1);
+    }
+
+    /// @notice Pays a claim inside the PoolManager's unlock: burns the hook's claims and takes the tokens to the owner.
+    /// @dev Only the PoolManager may call it (S-05), and only while `claim` holds the reentrancy guard: the
+    ///      PoolManager calls back only the contract that unlocked, which is this hook inside `claim`, and the guard
+    ///      check keeps any later unlock caller from reaching this payout. Burning credits the hook's delta and taking
+    ///      debits it by the same amount, so the unlock settles to zero.
+    /// @param data `abi.encode(currency0, currency1, to, amount0, amount1)` from `claim`.
+    /// @return Empty.
+    function unlockCallback(bytes calldata data) external onlyPoolManager returns (bytes memory) {
+        if (!_reentrancyGuardEntered()) revert NotPoolManager();
+        (Currency c0, Currency c1, address to, uint256 amount0, uint256 amount1) =
+            abi.decode(data, (Currency, Currency, address, uint256, uint256));
+        if (amount0 != 0) _payOut(c0, to, amount0);
+        if (amount1 != 0) _payOut(c1, to, amount1);
+        return "";
+    }
+
+    /// @inheritdoc ILowtide
+    function positionOf(PoolId poolId, bytes32 positionKey)
+        external
+        view
+        returns (PositionMeta memory meta, uint256 cursor, Owed memory owed)
+    {
+        bytes32 id = _ledgerId(poolId, positionKey);
+        (meta, cursor, owed) = (_positions[id], _cursors[id].nextEntry, _owed[id]);
+    }
+
+    /// @inheritdoc ILowtide
+    function segmentsOf(PoolId poolId, bytes32 positionKey)
+        external
+        view
+        returns (Segment[] memory segments)
+    {
+        bytes32 id = _ledgerId(poolId, positionKey);
+        Segment[] storage all = _segments[id];
+        uint256 first = _cursors[id].firstSegment;
+        segments = new Segment[](all.length - first);
+        // Bounded by the position's live segments: one per block with a liquidity change since its last settlement.
+        for (uint256 i; i < segments.length; i++) {
+            segments[i] = all[first + i];
+        }
+    }
+
+    /// @inheritdoc ILowtide
+    function entryCount(PoolId poolId) external view returns (uint256) {
+        return _entries[poolId].length;
+    }
+
+    /// @inheritdoc ILowtide
+    function entryAt(PoolId poolId, uint256 index) external view returns (Entry memory) {
+        return _entries[poolId][index];
+    }
 
     /// @inheritdoc ILowtide
     /// @dev SPEC 2.3, checks in order: the key names this hook, the fee is static, every SPEC 2.1 bound holds,
@@ -141,6 +285,7 @@ contract LowtideHook is BaseHook, ILowtide {
         // SPEC 2.1: the curator defaults to the caller. It holds no privileges in v1, so this is a record only.
         if (stored.curator == address(0)) stored.curator = msg.sender;
         _configs[poolId] = stored;
+        _currencies[poolId] = PoolCurrencies({currency0: key.currency0, currency1: key.currency1});
         // forge-lint: disable-next-line(reentrancy-events) false positive: no external call precedes this line.
         emit PoolRegistered(poolId, stored.curator, stored);
 
@@ -236,22 +381,25 @@ contract LowtideHook is BaseHook, ILowtide {
         return this.beforeAddLiquidity.selector;
     }
 
-    /// @notice Records that the pool holds a young lot until `minStayBlocks` from now. No delta, ever (SPEC 11).
-    /// @dev SPEC 3 step 4 and 8.1: while `block.number < _youngUntil`, the open walks `FULL` and writes a ring
-    ///      record. The PoolManager calls this only for `liquidityDelta > 0`. Phases 4 and 5 record segments,
-    ///      lots and receipts here (SPEC 7.2, 8.1, 9).
+    /// @notice Records the position's new liquidity as a segment, and that the pool holds a young lot until
+    ///         `minStayBlocks` from now. No delta, ever (SPEC 11).
+    /// @dev SPEC 7.2, 3 step 4 and 8.1: an add only appends a segment and never waits for settlement (D-07); while
+    ///      `block.number < _youngUntil` the open walks `FULL` and writes a ring record. The PoolManager calls this
+    ///      only for `liquidityDelta > 0`. Phase 5 adds lots and receipts here (SPEC 8.1, 9).
+    /// @param sender The modifyLiquidity `sender`: the PositionManager or a direct caller.
     /// @param key The pool key.
+    /// @param params The add.
     /// @return The `afterAddLiquidity` selector.
     /// @return A zero delta; `afterAddLiquidityReturnDelta` is not set.
     function _afterAddLiquidity(
-        address,
+        address sender,
         PoolKey calldata key,
-        ModifyLiquidityParams calldata,
+        ModifyLiquidityParams calldata params,
         BalanceDelta,
         BalanceDelta,
         bytes calldata
     ) internal override returns (bytes4, BalanceDelta) {
-        PoolId poolId = key.toId();
+        PoolId poolId = _recordLiquidity(sender, key, params);
         // block.number < 2^48 on every chain this hook targets (the bound `_storeOpen` states), and
         // minStayBlocks <= 256, so the sum is far below 2^64.
         // forge-lint: disable-next-line(unsafe-typecast)
@@ -274,18 +422,23 @@ contract LowtideHook is BaseHook, ILowtide {
         return this.beforeRemoveLiquidity.selector;
     }
 
-    /// @notice Runs after liquidity is removed. Neutral until Phase 5: a zero delta.
-    /// @dev Phase 5 prices young exits and takes refunds through the returned delta (SPEC 8).
+    /// @notice Records the position's new liquidity as a segment after a removal; returns a zero delta until Phase 5.
+    /// @dev SPEC 7.2: a removal only appends a segment and never waits for settlement (D-07). Phase 5 prices young
+    ///      exits and takes refunds through the returned delta (SPEC 8).
+    /// @param sender The modifyLiquidity `sender`: the PositionManager or a direct caller.
+    /// @param key The pool key.
+    /// @param params The removal.
     /// @return The `afterRemoveLiquidity` selector.
     /// @return A zero delta: no refund is taken until Phase 5.
     function _afterRemoveLiquidity(
-        address,
-        PoolKey calldata,
-        ModifyLiquidityParams calldata,
+        address sender,
+        PoolKey calldata key,
+        ModifyLiquidityParams calldata params,
         BalanceDelta,
         BalanceDelta,
         bytes calldata
-    ) internal pure override returns (bytes4, BalanceDelta) {
+    ) internal override returns (bytes4, BalanceDelta) {
+        _recordLiquidity(sender, key, params);
         return (this.afterRemoveLiquidity.selector, BalanceDeltaLibrary.ZERO_DELTA);
     }
 
@@ -366,13 +519,15 @@ contract LowtideHook is BaseHook, ILowtide {
     /// @notice Measures and prices the pool's current block, once, at the block's first `before*` callback.
     /// @dev SPEC 3. The only code path that walks the tick book. Returns at once when this block is already open,
     ///      so every later callback in the block sees the stored open (R-03, R-07). Phase 2 runs steps 2 to 6; the
-    ///      close of the previous block (step 1) lands in Phase 4, and the expiry, young pointer and ghost walk of
-    ///      step 4 in Phase 5. `S` starts at zero each block until the close carries it forward.
+    ///      expiry, young pointer and ghost walk of step 4 arrive in Phase 5. The new block's `S` starts at what the
+    ///      close carries forward.
     /// @param key The pool key.
     /// @return poolId The pool's id, so a caller that needs it does not hash the key again.
     function _openBlock(PoolKey calldata key) internal returns (PoolId poolId) {
         poolId = key.toId();
         if (_opens[poolId].blockNumber == block.number) return poolId;
+        // Step 1: close the previous open block, carrying any surcharge it could not price.
+        (uint128 carryBid, uint128 carryAsk) = _closeBlock(poolId);
 
         // A storage pointer reads only the slots the open uses (bounds, targets), never the curator's.
         PoolConfig storage cfg = _configs[poolId];
@@ -399,7 +554,7 @@ contract LowtideHook is BaseHook, ILowtide {
         params.depthTarget = full ? 0 : _earlyStopTarget(cfg.targetAsk, cfg.thresholdBps, wAsk);
         SidePrice memory ask = _rate(poolId, Side.ASK, _measureBand(poolId, params), wAsk, cfg.targetAsk, cfg);
         // Step 6: store the open and, while the ring is active, the block's ring record.
-        _storeOpen(poolId, sqrtPriceX96, bid, ask, full);
+        _storeOpen(poolId, sqrtPriceX96, bid, ask, full, carryBid, carryAsk);
     }
 
     /// @notice Writes the open of the current block, its ring record when the ring is active, and `Opened`.
@@ -410,12 +565,16 @@ contract LowtideHook is BaseHook, ILowtide {
     /// @param bid The bid side's measurement and price.
     /// @param ask The ask side's measurement and price.
     /// @param ringActive Whether some lot may be young, so the block needs a ring record.
+    /// @param carryBid Bid surcharge carried from the closed block, the new block's starting `S_bid`, in token0.
+    /// @param carryAsk Ask surcharge carried from the closed block, the new block's starting `S_ask`, in token1.
     function _storeOpen(
         PoolId poolId,
         uint160 sqrtPriceX96,
         SidePrice memory bid,
         SidePrice memory ask,
-        bool ringActive
+        bool ringActive,
+        uint128 carryBid,
+        uint128 carryAsk
     ) internal {
         uint8 flags = bid.flags | (ask.flags << 1);
         // forge-lint: disable-next-line(unsafe-typecast)
@@ -430,8 +589,8 @@ contract LowtideHook is BaseHook, ILowtide {
             depthAsk: ask.depth,
             pricedBid: bid.priced,
             pricedAsk: ask.priced,
-            surchargeBid: 0,
-            surchargeAsk: 0
+            surchargeBid: carryBid,
+            surchargeAsk: carryAsk
         });
         if (ringActive) {
             // The ring index of block b is b % RING_SIZE (SPEC 3 step 6); nothing here is randomness.
@@ -643,6 +802,154 @@ contract LowtideHook is BaseHook, ILowtide {
             fee := tload(EXACT_IN_FEE_SLOT)
             if fee { tstore(EXACT_IN_FEE_SLOT, 0) }
         }
+    }
+
+    /// @notice Closes the previous open block: turns each priced side's surcharge into an entry rate, or carries it.
+    /// @dev SPEC 3 step 1. For a side with `S > 0`: when its depth is exact and nonzero, `w = floor(S * 2^96 / D)`
+    ///      (`EntryLog.entryRate`); otherwise `S` carries into the new block. A `w` that floors to zero leaves `S` as
+    ///      dust (SPEC 7.5). When either `w` is nonzero the entry is appended, `EntryAppended` emitted, and its index
+    ///      written into the block's ring record when one exists. Entry counts stay below `2^40`, the width of
+    ///      `BlockRecord.entryIndex`, on any realistic chain.
+    /// @param poolId The pool.
+    /// @return carryBid Bid surcharge carried into the new block, in token0.
+    /// @return carryAsk Ask surcharge carried into the new block, in token1.
+    function _closeBlock(PoolId poolId) internal returns (uint128 carryBid, uint128 carryAsk) {
+        OpenState storage prev = _opens[poolId];
+        uint256 q = prev.blockNumber;
+        (uint256 sBid, uint256 sAsk) = (prev.surchargeBid, prev.surchargeAsk);
+        if (sBid == 0 && sAsk == 0) return (0, 0);
+        uint8 flags = prev.flags;
+        uint256 wBid;
+        uint256 wAsk;
+        if (sBid != 0) {
+            if (flags & FLAG_EXACT_BID != 0 && prev.depthBid != 0) {
+                wBid = EntryLog.entryRate(sBid, prev.depthBid);
+            } else {
+                carryBid = uint128(sBid);
+            }
+        }
+        if (sAsk != 0) {
+            if (flags & FLAG_EXACT_ASK != 0 && prev.depthAsk != 0) {
+                wAsk = EntryLog.entryRate(sAsk, prev.depthAsk);
+            } else {
+                carryAsk = uint128(sAsk);
+            }
+        }
+        if (wBid == 0 && wAsk == 0) return (carryBid, carryAsk);
+        uint256 index = EntryLog.append(_entries[poolId], q, prev.sqrtPriceX96, wBid, wAsk);
+        emit EntryAppended(poolId, index, q, wBid, wAsk);
+        // forge-lint: disable-next-line(weak-prng)
+        BlockRecord storage rec = _ring[poolId][q % RING_SIZE];
+        // forge-lint: disable-next-line(unsafe-typecast)
+        if (rec.blockNumber == q) rec.entryIndex = uint40(index);
+    }
+
+    /// @notice Records a position on its first add and its new liquidity as a segment after every change.
+    /// @dev SPEC 7.2. Liquidity is read from the PoolManager, never computed here. A change in the block of the last
+    ///      segment overwrites it; an unchanged liquidity (a fee collection) appends nothing. A new position's cursor
+    ///      starts at the current entry count: every earlier entry closed a block before it existed.
+    /// @param sender The modifyLiquidity `sender`.
+    /// @param key The pool key.
+    /// @param params The liquidity change.
+    /// @return poolId The pool's id.
+    function _recordLiquidity(address sender, PoolKey calldata key, ModifyLiquidityParams calldata params)
+        internal
+        returns (PoolId poolId)
+    {
+        poolId = key.toId();
+        bytes32 positionKey =
+            V4Position.calculatePositionKey(sender, params.tickLower, params.tickUpper, params.salt);
+        bytes32 id = _ledgerId(poolId, positionKey);
+        PositionMeta storage meta = _positions[id];
+        if (meta.sender == address(0)) {
+            (meta.tickLower, meta.tickUpper, meta.sender, meta.salt) =
+            (params.tickLower, params.tickUpper, sender, params.salt);
+            // One entry per block at most, so the count is below 2^48 < 2^64.
+            // forge-lint: disable-next-line(unsafe-typecast)
+            _cursors[id].nextEntry = uint64(_entries[poolId].length);
+        }
+        uint128 liquidity = poolManager.getPositionLiquidity(poolId, positionKey);
+        Segment[] storage segs = _segments[id];
+        uint256 n = segs.length;
+        if (n != 0) {
+            Segment storage last = segs[n - 1];
+            if (last.liquidity == liquidity) return poolId;
+            if (last.fromBlock == block.number) {
+                last.liquidity = liquidity;
+                return poolId;
+            }
+        }
+        // block.number < 2^48 on every chain this hook targets (the bound `_storeOpen` states).
+        // forge-lint: disable-next-line(unsafe-typecast)
+        segs.push(Segment({fromBlock: uint48(block.number), liquidity: liquidity}));
+    }
+
+    /// @notice Credits a position with its earnings from up to `maxEntries` entries past its cursor.
+    /// @dev SPEC 7.3 through `PositionLedger.settle`. Unknown positions settle to nothing. `owed` saturates at
+    ///      `2^128 - 1` rather than reverting.
+    /// @param poolId The pool.
+    /// @param positionKey The v4 position key.
+    /// @param maxEntries Most entries to process.
+    /// @return earned0 Credited, in token0.
+    /// @return earned1 Credited, in token1.
+    function _settle(PoolId poolId, bytes32 positionKey, uint256 maxEntries)
+        internal
+        returns (uint256 earned0, uint256 earned1)
+    {
+        bytes32 id = _ledgerId(poolId, positionKey);
+        PositionMeta storage meta = _positions[id];
+        if (meta.sender == address(0) || maxEntries == 0) return (0, 0);
+        LedgerCursor storage cursor = _cursors[id];
+        // Nothing to settle: skip the config read and the library call.
+        if (cursor.nextEntry >= _entries[poolId].length) return (0, 0);
+        PositionLedger.Page memory page = PositionLedger.settle(
+            _entries[poolId],
+            _segments[id],
+            cursor.nextEntry,
+            cursor.firstSegment,
+            maxEntries,
+            meta.tickLower,
+            meta.tickUpper,
+            _configs[poolId].bandBps
+        );
+        if (page.toIndex == page.fromIndex) return (0, 0);
+        // Both are indices into arrays that grow at most once per block, so both stay below 2^48 < 2^64.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        (cursor.nextEntry, cursor.firstSegment) = (uint64(page.toIndex), uint64(page.firstSegment));
+        (earned0, earned1) = (page.earned0, page.earned1);
+        Owed storage owed = _owed[id];
+        owed.owed0 = _saturatingAdd(owed.owed0, earned0);
+        owed.owed1 = _saturatingAdd(owed.owed1, earned1);
+        emit Settled(poolId, positionKey, page.fromIndex, page.toIndex, earned0, earned1);
+    }
+
+    /// @notice Who may claim a position: its PositionManager NFT owner, or its sender for any other position.
+    /// @dev SPEC 7.4, S-03. `hookData` never enters it. A burned NFT makes `ownerOf` revert (SPEC 14.5).
+    /// @param meta The position's record.
+    /// @return The owner.
+    function _ownerOf(PositionMeta storage meta) internal view returns (address) {
+        address sender = meta.sender;
+        if (sender != positionManager) return sender;
+        return IERC721(positionManager).ownerOf(uint256(meta.salt));
+    }
+
+    /// @notice Burns `amount` of the hook's claims in `currency` and takes the tokens to `to`, inside an unlock.
+    /// @param currency The currency.
+    /// @param to The recipient.
+    /// @param amount The amount, in that currency.
+    function _payOut(Currency currency, address to, uint256 amount) internal {
+        // External calls into the PoolManager only: burn credits the hook's delta by `amount`, take debits it.
+        poolManager.burn(address(this), currency.toId(), amount);
+        poolManager.take(currency, to, amount);
+    }
+
+    /// @notice The key of a position in the hook's ledger: its pool and its v4 position key (SPEC 7.3).
+    /// @dev v4 position keys are unique only within a pool, so the pool id is part of the ledger key.
+    /// @param poolId The v4 pool id.
+    /// @param positionKey The v4 position key.
+    /// @return The ledger key.
+    function _ledgerId(PoolId poolId, bytes32 positionKey) internal pure returns (bytes32) {
+        return keccak256(abi.encode(poolId, positionKey));
     }
 
     /// @notice Rejects a config with any field outside its SPEC 2.1 bounds, naming the first in table order.

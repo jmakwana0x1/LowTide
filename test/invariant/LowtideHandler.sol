@@ -9,20 +9,32 @@ import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {Vm} from "forge-std/Vm.sol";
 
-import {BlockRecord, OpenState, PIPS} from "../../src/types/LowtideTypes.sol";
+import {Position as V4Position} from "@uniswap/v4-core/src/libraries/Position.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+
+import {
+    BlockRecord,
+    FLAG_EXACT_ASK,
+    FLAG_EXACT_BID,
+    OpenState,
+    Owed,
+    PIPS
+} from "../../src/types/LowtideTypes.sol";
 import {Books} from "../utils/Books.sol";
+import {ReferenceLedger} from "../utils/ReferenceLedger.sol";
 
 /// @title LowtideHandler
-/// @notice First version of the LOWTIDE handler (P3): traders swapping exact input and exact output on both sides,
-///         a clock, and LPs that add and remove without young-exit pricing. It records every fee from the hook's
-///         ERC-6909 balance, checks it against SPEC 6 written out, and classifies every swap revert (C-01, C-03,
-///         C-05).
+/// @notice The LOWTIDE handler: traders swapping exact input and exact output on both sides, a clock, aged LPs that
+///         add and remove without young-exit pricing, same-block JIT liquidity, settlers and claimers (P3, P4). It
+///         records every fee from the hook's ERC-6909 balance and checks it against SPEC 6, classifies every swap
+///         revert, and checks every settlement and claim against the `ReferenceLedger` oracle (C-01, C-03, C-05,
+///         D-01 to D-03, D-05, D-07).
 /// @dev The book starts as `thinAsk`, so the ask side is short until LPs refill it. Swaps stop at a 10% band edge
 ///      so the price stays where positions can be funded, and `MAX_SWAP` keeps exact inputs near what fills, so the
 ///      swap-to-price exception of C-05 is never drawn. The revert classifier is an allowlist: only the pool's own
 ///      price-limit and zero-amount errors are tolerated; every other swap revert, wrapped or not, counts as a hook
 ///      revert and fails `invariant_C05_noHookReverts`.
-contract LowtideHandler is Books {
+contract LowtideHandler is Books, ReferenceLedger {
     using StateLibrary for IPoolManager;
     using CurrencyLibrary for Currency;
 
@@ -38,6 +50,36 @@ contract LowtideHandler is Books {
     uint256 internal constant MAX_ROLL = 3;
     /// @notice Size of the constructor's seed swap on the thin ask, in token1: surcharged, inside the young window.
     int256 internal constant SEED_SWAP = 1e21;
+    /// @notice Most positions the oracle tracks over a run, live or removed, so every oracle sum stays bounded.
+    uint256 internal constant MAX_TRACKED = 48;
+    /// @notice Largest settlement page a settler draws, in entries.
+    uint256 internal constant MAX_PAGE = 4;
+    /// @notice Width of a JIT position, in tick spacings: inside the 2% ask band at any price.
+    int24 internal constant JIT_SPACINGS = 3;
+    /// @notice 2^96, the `D / 2^96` term of the SPEC 7.5 dust bound.
+    uint256 internal constant Q96 = 1 << 96;
+
+    /// @notice A block's walk steps and in-band position counts per side, captured before its first hook call, for
+    ///         the SPEC 7.5 dust bound.
+    /// @param stepsBid Steps of the full bid walk, `k_e`.
+    /// @param stepsAsk Steps of the full ask walk.
+    /// @param nBid Tracked positions with liquidity in the bid band, `n_e`.
+    /// @param nAsk Tracked positions with liquidity in the ask band.
+    struct OpenStats {
+        uint256 stepsBid;
+        uint256 stepsAsk;
+        uint256 nBid;
+        uint256 nAsk;
+    }
+
+    /// @notice Stats captured for the block about to open.
+    OpenStats internal pendingStats;
+    /// @notice Block `pendingStats` belongs to.
+    uint256 internal pendingStatsBlock;
+    /// @notice Stats of the block whose open was last observed.
+    OpenStats internal currentStats;
+    /// @notice The open last observed, whose flags and depths decide the carry at its close.
+    OpenState internal lastOpen;
 
     /// @notice Fees observed in token0 (bid side), from the hook's ERC-6909 balance.
     uint256 public ghost_fees0;
@@ -80,11 +122,38 @@ contract LowtideHandler is Books {
     uint256 public ghost_removes;
     /// @notice Block rolls.
     uint256 public ghost_rolls;
+    /// @notice Claimed in token0, over the run.
+    uint256 public ghost_claimed0;
+    /// @notice Claimed in token1, over the run.
+    uint256 public ghost_claimed1;
+    /// @notice SPEC 7.5 dust bound accumulated over closed bid blocks, in token0.
+    uint256 public ghost_dustBound0;
+    /// @notice SPEC 7.5 dust bound accumulated over closed ask blocks, in token1.
+    uint256 public ghost_dustBound1;
+    /// @notice Settlements whose credit differs from the oracle; D-05 needs zero.
+    uint256 public ghost_settleMismatches;
+    /// @notice Claims whose payout differs from owed plus the oracle's earnings; D-05 needs zero.
+    uint256 public ghost_claimMismatches;
+    /// @notice `settle` or `claim` calls that reverted; D-05 and D-07 need zero.
+    uint256 public ghost_ledgerReverts;
+    /// @notice Earnings settled to JIT positions; D-03 needs zero.
+    uint256 public ghost_jitEarnings;
+    /// @notice Liquidity changes that reverted; D-07 needs zero.
+    uint256 public ghost_lpFailures;
+    /// @notice Successful settlements.
+    uint256 public ghost_settles;
+    /// @notice Successful claims.
+    uint256 public ghost_claims;
+    /// @notice JIT rounds.
+    uint256 public ghost_jits;
 
     constructor() {
         setUp();
         _newRegisteredPool(DEFAULT_BAND_BPS, DEFAULT_TICK_SPACING, SQRT_PRICE_1_1);
         _thinAsk();
+        for (uint256 i; i < positions.length; i++) {
+            _trackLive(i, false);
+        }
         _observeOpen();
         // Seed one surcharged swap in a ring-active block, through the same checks as any trade, so every run starts
         // with nonzero custody, S and V: a run whose LPs refill the ask before any swap would otherwise check C-03
@@ -109,25 +178,144 @@ contract LowtideHandler is Books {
 
     // ------------------------------------------------------------------------------------------------ LPs
 
-    /// @notice Adds a position near the price with liquidity from 1e15 to 1e25.
+    /// @notice An aged LP adds a position near the price with liquidity from 1e15 to 1e25.
     function addPosition(uint256 seed) external {
-        if (positions.length >= MAX_POSITIONS) return;
+        if (positions.length >= MAX_POSITIONS || tracked.length >= MAX_TRACKED) return;
         (, int24 tick,,) = manager.getSlot0(bookId);
         int24 sp = bookKey.tickSpacing;
         int24 lower = tick + int24(int256(bound(seed, 0, uint256(int256(2 * RANGE_SPACINGS))))) * sp
             - RANGE_SPACINGS * sp;
         int24 width = int24(int256(bound(seed >> 32, 1, uint256(int256(RANGE_SPACINGS))))) * sp;
-        _addPosition(lower, lower + width, uint128(bound(seed >> 64, 1e15, 1e25)));
+        _captureOpenStats();
+        try this.lpAdd(lower, lower + width, uint128(bound(seed >> 64, 1e15, 1e25)), false) {
+            ghost_adds++;
+        } catch {
+            ghost_lpFailures++;
+        }
         _observeOpen();
-        ghost_adds++;
     }
 
-    /// @notice Removes one recorded position.
+    /// @notice An LP removes one live position, whatever entries it has left unsettled (D-07).
     function removePosition(uint256 index) external {
         if (positions.length == 0) return;
-        _removePosition(bound(index, 0, positions.length - 1));
+        _captureOpenStats();
+        try this.lpRemove(bound(index, 0, positions.length - 1)) {
+            ghost_removes++;
+        } catch {
+            ghost_lpFailures++;
+        }
         _observeOpen();
-        ghost_removes++;
+    }
+
+    /// @notice JIT liquidity: adds a narrow position inside the ask band, swaps through it and removes it, all in the
+    ///         current block, so it is never present at an open (D-03).
+    function jit(uint256 seed) external {
+        if (positions.length >= MAX_POSITIONS || tracked.length >= MAX_TRACKED) return;
+        (, int24 tick,,) = manager.getSlot0(bookId);
+        int24 lower = _align(tick, bookKey.tickSpacing);
+        _captureOpenStats();
+        try this.lpAdd(
+            lower, lower + JIT_SPACINGS * bookKey.tickSpacing, uint128(bound(seed, 1e18, 1e24)), true
+        ) {
+            _trade(false, -int256(bound(seed >> 128, 1e18, 1e22)));
+            try this.lpRemove(positions.length - 1) {}
+            catch {
+                ghost_lpFailures++;
+            }
+            ghost_jits++;
+        } catch {
+            ghost_lpFailures++;
+        }
+        _observeOpen();
+    }
+
+    // ------------------------------------------------------------------------------------------------ ledger
+
+    /// @notice A settler settles one tracked position, live or removed, by a page of 1 to 4 entries, and checks the
+    ///         credit against the oracle over exactly the entries the cursor passed (D-05, D-06).
+    function settler(uint256 seed, uint256 page) external {
+        if (tracked.length == 0) return;
+        Tracked memory t = tracked[seed % tracked.length];
+        (, uint256 cursorBefore,) = hook.positionOf(bookId, t.key);
+        try hook.settle(bookId, t.key, bound(page, 1, MAX_PAGE)) returns (uint256 e0, uint256 e1) {
+            (, uint256 cursorAfter,) = hook.positionOf(bookId, t.key);
+            (uint256 o0, uint256 o1) =
+                _oracleEarnings(hook, bookId, t, cursorBefore, cursorAfter, DEFAULT_BAND_BPS);
+            if (o0 != e0 || o1 != e1) ghost_settleMismatches++;
+            if (t.jit) ghost_jitEarnings += e0 + e1;
+            ghost_settles++;
+        } catch {
+            ghost_ledgerReverts++;
+        }
+    }
+
+    /// @notice A claimer claims one live position as its NFT owner (the handler minted it) and checks the payout is
+    ///         what it was owed plus the oracle's earnings over the entries the claim settled (D-05).
+    function claimer(uint256 seed) external {
+        if (positions.length == 0) return;
+        bytes32 key = _positionKey(positions[seed % positions.length]);
+        (, uint256 cursorBefore, Owed memory owedBefore) = hook.positionOf(bookId, key);
+        try hook.claim(bookId, key, address(this), type(uint256).max) returns (uint256 a0, uint256 a1) {
+            (, uint256 cursorAfter,) = hook.positionOf(bookId, key);
+            (uint256 o0, uint256 o1) =
+                _oracleEarnings(hook, bookId, _trackedOf(key), cursorBefore, cursorAfter, DEFAULT_BAND_BPS);
+            if (a0 != owedBefore.owed0 + o0 || a1 != owedBefore.owed1 + o1) ghost_claimMismatches++;
+            if (_trackedOf(key).jit) ghost_jitEarnings += a0 + a1;
+            ghost_claimed0 += a0;
+            ghost_claimed1 += a1;
+            ghost_claims++;
+        } catch {
+            ghost_ledgerReverts++;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------ LP internals
+
+    /// @notice Mints a position and starts tracking it. External so a revert is caught by the calling action (D-07).
+    /// @dev Only the handler calls it; the invariant suite's `targetSelector` never lists it.
+    /// @param lower Lower tick.
+    /// @param upper Upper tick.
+    /// @param liquidity Liquidity.
+    /// @param isJit Whether this is same-block JIT liquidity.
+    function lpAdd(int24 lower, int24 upper, uint128 liquidity, bool isJit) external {
+        if (msg.sender != address(this)) return;
+        _addPosition(lower, upper, liquidity);
+        _trackLive(positions.length - 1, isJit);
+    }
+
+    /// @notice Burns a live position and records its liquidity as zero. External so a revert is caught (D-07).
+    /// @param index Index into `positions`.
+    function lpRemove(uint256 index) external {
+        if (msg.sender != address(this)) return;
+        bytes32 key = _positionKey(positions[index]);
+        _removePosition(index);
+        _recordLiquidity(key, block.number, 0);
+    }
+
+    /// @notice Starts tracking the live position at `index` with its liquidity at the current block.
+    /// @param index Index into `positions`.
+    /// @param isJit Whether this is same-block JIT liquidity.
+    function _trackLive(uint256 index, bool isJit) internal {
+        Position memory p = positions[index];
+        bytes32 key = _positionKey(p);
+        _track(key, p.lower, p.upper, isJit);
+        _recordLiquidity(key, block.number, p.liquidity);
+    }
+
+    /// @notice The v4 position key of a PositionManager position.
+    /// @param p The recorded position.
+    /// @return The key.
+    function _positionKey(Position memory p) internal view returns (bytes32) {
+        return V4Position.calculatePositionKey(address(posm), p.lower, p.upper, bytes32(p.tokenId));
+    }
+
+    /// @notice The tracked record of a key.
+    /// @param key The v4 position key.
+    /// @return t The record; all zero when the key is not tracked.
+    function _trackedOf(bytes32 key) internal view returns (Tracked memory t) {
+        for (uint256 i; i < tracked.length; i++) {
+            if (tracked[i].key == key) return tracked[i];
+        }
     }
 
     // ------------------------------------------------------------------------------------------------ clock
@@ -159,12 +347,43 @@ contract LowtideHandler is Books {
         (c0, c1) = (bookKey.currency0, bookKey.currency1);
     }
 
+    /// @notice Sum of every tracked position's `owed`, per currency.
+    /// @return o0 In token0.
+    /// @return o1 In token1.
+    function owedTotals() public view returns (uint256 o0, uint256 o1) {
+        for (uint256 i; i < tracked.length; i++) {
+            (,, Owed memory owed) = hook.positionOf(bookId, tracked[i].key);
+            (o0, o1) = (o0 + owed.owed0, o1 + owed.owed1);
+        }
+    }
+
+    /// @notice Sum of every tracked position's unsettled earnings, from its cursor to the last entry, by the oracle.
+    /// @return p0 In token0.
+    /// @return p1 In token1.
+    function pendingTotals() public view returns (uint256 p0, uint256 p1) {
+        uint256 n = hook.entryCount(bookId);
+        for (uint256 i; i < tracked.length; i++) {
+            (, uint256 cursor,) = hook.positionOf(bookId, tracked[i].key);
+            (uint256 e0, uint256 e1) = _oracleEarnings(hook, bookId, tracked[i], cursor, n, DEFAULT_BAND_BPS);
+            (p0, p1) = (p0 + e0, p1 + e1);
+        }
+    }
+
+    /// @notice The current block's `S`, carried surcharge included, per currency.
+    /// @return s0 `S_bid`, in token0.
+    /// @return s1 `S_ask`, in token1.
+    function openSurcharge() public view returns (uint256 s0, uint256 s1) {
+        OpenState memory o = hook.openOf(bookId);
+        (s0, s1) = (o.surchargeBid, o.surchargeAsk);
+    }
+
     // ------------------------------------------------------------------------------------------------ internals
 
     /// @notice Swaps, measures the fee from the hook's claims, checks it against SPEC 6, and classifies reverts.
     /// @param zeroForOne True for a bid-side swap (token0 in).
     /// @param amountSpecified Negative for exact input, positive for exact output.
     function _trade(bool zeroForOne, int256 amountSpecified) internal {
+        _captureOpenStats();
         (uint160 eBid, uint160 eAsk) = _edges(SWAP_LIMIT_BPS);
         Currency cin = zeroForOne ? bookKey.currency0 : bookKey.currency1;
         uint256 claimsBefore = manager.balanceOf(address(hook), cin.toId());
@@ -236,16 +455,87 @@ contract LowtideHandler is Books {
         return zeroForOne ? rec.volumeBid : rec.volumeAsk;
     }
 
-    /// @notice Tracks `S` across opens: when a new block's open appears, the previous block's last `S` is closed.
+    /// @notice Tracks `S` across opens, with the SPEC 3 step 1 carry, and accumulates the SPEC 7.5 dust bound.
+    /// @dev When a new block's open appears, the previous block closes: a side whose depth was exact and nonzero turns
+    ///      its last `S` into an entry (closed, and its dust-bound term added); any other side carries `S` into the new
+    ///      block, where it is still open. So fees always equal closed `S` plus the current open's `S` (C-03).
     function _observeOpen() internal {
         OpenState memory o = hook.openOf(bookId);
         if (o.blockNumber != ghost_trackedBlock) {
-            ghost_closedS0 += ghost_lastS0;
-            ghost_closedS1 += ghost_lastS1;
+            if (ghost_trackedBlock != 0) {
+                (uint256 carry0, uint256 bound0) = _closeSide(
+                    ghost_lastS0,
+                    lastOpen.flags & FLAG_EXACT_BID != 0,
+                    lastOpen.depthBid,
+                    currentStats.stepsBid,
+                    currentStats.nBid
+                );
+                (uint256 carry1, uint256 bound1) = _closeSide(
+                    ghost_lastS1,
+                    lastOpen.flags & FLAG_EXACT_ASK != 0,
+                    lastOpen.depthAsk,
+                    currentStats.stepsAsk,
+                    currentStats.nAsk
+                );
+                ghost_closedS0 += ghost_lastS0 - carry0;
+                ghost_closedS1 += ghost_lastS1 - carry1;
+                ghost_dustBound0 += bound0;
+                ghost_dustBound1 += bound1;
+            }
             ghost_trackedBlock = o.blockNumber;
+            if (pendingStatsBlock == o.blockNumber) currentStats = pendingStats;
+            else delete currentStats;
         }
+        lastOpen = o;
         ghost_lastS0 = o.surchargeBid;
         ghost_lastS1 = o.surchargeAsk;
+    }
+
+    /// @notice One side of a block's close: what carries, and its SPEC 7.5 dust-bound term when it becomes an entry.
+    /// @param s The side's last `S`.
+    /// @param exact Whether its depth was exact.
+    /// @param depth Its depth `D_e`.
+    /// @param steps Its walk's steps `k_e`.
+    /// @param n Positions with liquidity in its band, `n_e`.
+    /// @return carry `S` carried into the next block.
+    /// @return bound `n_e + ceil(D_e / 2^96) + ceil(S_e * (k_e + n_e) / D_e) - 1`, zero when nothing closed.
+    function _closeSide(uint256 s, bool exact, uint256 depth, uint256 steps, uint256 n)
+        internal
+        pure
+        returns (uint256 carry, uint256 bound)
+    {
+        if (s == 0) return (0, 0);
+        if (!exact || depth == 0) return (s, 0);
+        bound = n + (depth + Q96 - 1) / Q96 + (s * (steps + n) + depth - 1) / depth - 1;
+    }
+
+    /// @notice Before a block's first hook call, captures its walk steps and in-band position counts per side.
+    function _captureOpenStats() internal {
+        uint256 b = vm.getBlockNumber();
+        if (hook.openOf(bookId).blockNumber == b || pendingStatsBlock == b) return;
+        (uint160 eBid, uint160 eAsk) = _edges(DEFAULT_BAND_BPS);
+        pendingStats = OpenStats({
+            stepsBid: _walk(eBid, 0).steps,
+            stepsAsk: _walk(eAsk, 0).steps,
+            nBid: _countInBand(eBid),
+            nAsk: _countInBand(eAsk)
+        });
+        pendingStatsBlock = b;
+    }
+
+    /// @notice Tracked positions with liquidity now and a range overlapping the band between the price and `edge`.
+    /// @param edge A band edge, as sqrtPriceX96.
+    /// @return n The count, `n_e` of SPEC 4.4.
+    function _countInBand(uint160 edge) internal view returns (uint256 n) {
+        (uint160 p,,,) = manager.getSlot0(bookId);
+        (uint160 lo, uint160 hi) = edge < p ? (edge, p) : (p, edge);
+        for (uint256 i; i < tracked.length; i++) {
+            uint128[] storage l = historyLiquidity[tracked[i].key];
+            if (l.length == 0 || l[l.length - 1] == 0) continue;
+            uint160 sl = TickMath.getSqrtPriceAtTick(tracked[i].tickLower);
+            uint160 su = TickMath.getSqrtPriceAtTick(tracked[i].tickUpper);
+            if (sl < hi && su > lo) n++;
+        }
     }
 
     /// @notice Whether a swap revert counts against C-05: anything but the pool's own price-limit and zero-amount

@@ -52,7 +52,7 @@ contract PermissionsTest is LowtideFixture {
             (address mined, bytes32 salt) = _mineHookAddress(flags);
 
             vm.expectRevert(abi.encodeWithSelector(Hooks.HookAddressNotValid.selector, mined));
-            new LowtideHook{salt: salt}(manager);
+            new LowtideHook{salt: salt}(manager, address(posm));
         }
     }
 

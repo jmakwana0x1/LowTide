@@ -17,15 +17,18 @@ contract LowtideInvariants is Test {
     /// @notice The handler that owns the pool, the book and the traders.
     LowtideHandler internal handler;
 
-    /// @notice Deploys the handler and targets its five actions.
+    /// @notice Deploys the handler and targets its eight actions.
     function setUp() public {
         handler = new LowtideHandler();
-        bytes4[] memory selectors = new bytes4[](5);
+        bytes4[] memory selectors = new bytes4[](8);
         selectors[0] = LowtideHandler.swapExactIn.selector;
         selectors[1] = LowtideHandler.swapExactOut.selector;
         selectors[2] = LowtideHandler.addPosition.selector;
         selectors[3] = LowtideHandler.removePosition.selector;
         selectors[4] = LowtideHandler.roll.selector;
+        selectors[5] = LowtideHandler.jit.selector;
+        selectors[6] = LowtideHandler.settler.selector;
+        selectors[7] = LowtideHandler.claimer.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
         targetContract(address(handler));
     }
@@ -38,17 +41,26 @@ contract LowtideInvariants is Test {
     }
 
     /// @notice Property C-03: every fee equals SPEC 6.1 or 6.2; the fees equal the sum of `S` over every block; and
-    ///         while the ring is active each swap's net input lands in the ring record's `V`. No claim leaves before P4.
-    /// @dev The handler reads each fee from the rise of the hook's ERC-6909 balance, so the claims-equal-fees lines
-    ///      only guard against claims moving outside a swap; the substantive checks are the SPEC 6 fee, `S` and `V`.
+    ///         while the ring is active each swap's net input lands in the ring record's `V`. Custody is the fees less
+    ///         what claims have paid out.
+    /// @dev The handler reads each fee from the rise of the hook's ERC-6909 balance, so the custody lines guard
+    ///      against claims moving outside a swap or a claim; the substantive checks are the SPEC 6 fee, `S` and `V`.
     function invariant_C03_custodyMatchesLedger() public view {
         IPoolManager manager = handler.poolManager();
         address hook = handler.hookAddress();
         (Currency c0, Currency c1) = handler.currencies();
         assertEq(handler.ghost_feeMismatches(), 0, "C-03: a fee differs from SPEC 6");
         assertEq(handler.ghost_volumeMismatches(), 0, "C-03: ring V differs from the net input");
-        assertEq(manager.balanceOf(hook, c0.toId()), handler.ghost_fees0(), "C-03: token0 claims != fees");
-        assertEq(manager.balanceOf(hook, c1.toId()), handler.ghost_fees1(), "C-03: token1 claims != fees");
+        assertEq(
+            manager.balanceOf(hook, c0.toId()),
+            handler.ghost_fees0() - handler.ghost_claimed0(),
+            "C-03: token0 claims != fees - claimed"
+        );
+        assertEq(
+            manager.balanceOf(hook, c1.toId()),
+            handler.ghost_fees1() - handler.ghost_claimed1(),
+            "C-03: token1 claims != fees - claimed"
+        );
         assertEq(
             handler.ghost_closedS0() + handler.ghost_lastS0(), handler.ghost_fees0(), "C-03: S_bid != fees"
         );
@@ -66,9 +78,78 @@ contract LowtideInvariants is Test {
         );
     }
 
-    /// @notice Call summary: the invariants are only meaningful if swaps of both kinds, charges, LP actions and
-    ///         block changes all happened.
+    /// @notice Property D-01, checked after every call without the oracle's `pending`: per currency, what was
+    ///         collected covers what was claimed, what is owed and the open block's `S`. The full identity, with
+    ///         `pending` and the dust bound, runs in `afterInvariant`.
+    function invariant_D01_conservation() public view {
+        (uint256 o0, uint256 o1) = handler.owedTotals();
+        (uint256 s0, uint256 s1) = handler.openSurcharge();
+        assertGe(
+            handler.ghost_fees0(),
+            handler.ghost_claimed0() + o0 + s0,
+            "D-01: token0 paid out more than collected"
+        );
+        assertGe(
+            handler.ghost_fees1(),
+            handler.ghost_claimed1() + o1 + s1,
+            "D-01: token1 paid out more than collected"
+        );
+    }
+
+    /// @notice Property D-02, checked after every call without `pending`: the hook's claims in each currency cover what
+    ///         is owed and the open block's `S`. The full check, with the oracle's `pending`, runs in `afterInvariant`.
+    function invariant_D02_solvency() public view {
+        IPoolManager manager = handler.poolManager();
+        (Currency c0, Currency c1) = handler.currencies();
+        (uint256 o0, uint256 o1) = handler.owedTotals();
+        (uint256 s0, uint256 s1) = handler.openSurcharge();
+        assertGe(manager.balanceOf(handler.hookAddress(), c0.toId()), o0 + s0, "D-02: token0 claims short");
+        assertGe(manager.balanceOf(handler.hookAddress(), c1.toId()), o1 + s1, "D-02: token1 claims short");
+    }
+
+    /// @notice Property D-03: liquidity added and removed within one block is never present at an open, so every JIT
+    ///         position settles to zero.
+    function invariant_D03_presentAtOpen() public view {
+        assertEq(handler.ghost_jitEarnings(), 0, "D-03: JIT liquidity earned");
+    }
+
+    /// @notice Property D-05: every settlement credited, and every claim paid, exactly what the oracle computes over
+    ///         the entries it processed; neither ever reverted.
+    function invariant_D05_matchesOracle() public view {
+        assertEq(handler.ghost_settleMismatches(), 0, "D-05: settle differs from the oracle");
+        assertEq(handler.ghost_claimMismatches(), 0, "D-05: claim differs from owed plus the oracle");
+        assertEq(handler.ghost_ledgerReverts(), 0, "D-05: settle or claim reverted");
+    }
+
+    /// @notice Property D-07: every add and removal succeeded, whatever entries were left unsettled.
+    function invariant_D07_changesNeverWait() public view {
+        assertEq(handler.ghost_lpFailures(), 0, "D-07: a liquidity change reverted");
+    }
+
+    /// @notice End-state oracles D-01 and D-02, and the call summary.
+    /// @dev D-01 (SPEC 7.5): per currency `collected = claimed + owed + pending + open + dust` with
+    ///      `0 <= dust <= ` the accumulated bound, where `pending` is the oracle's unsettled earnings of every tracked
+    ///      position. D-02: the hook's claims cover `owed + pending + open`. These walk every position over every entry,
+    ///      so they run once per run rather than after every call. The constructor's seed swap is surcharged in a
+    ///      ring-active block, so every run has a charge and a V check.
     function afterInvariant() public view {
+        (uint256 o0, uint256 o1) = handler.owedTotals();
+        (uint256 p0, uint256 p1) = handler.pendingTotals();
+        (uint256 s0, uint256 s1) = handler.openSurcharge();
+        _assertConserved(
+            handler.ghost_fees0(), handler.ghost_claimed0(), o0, p0, s0, handler.ghost_dustBound0(), "0"
+        );
+        _assertConserved(
+            handler.ghost_fees1(), handler.ghost_claimed1(), o1, p1, s1, handler.ghost_dustBound1(), "1"
+        );
+        IPoolManager manager = handler.poolManager();
+        (Currency c0, Currency c1) = handler.currencies();
+        assertGe(
+            manager.balanceOf(handler.hookAddress(), c0.toId()), o0 + p0 + s0, "D-02: token0 claims short"
+        );
+        assertGe(
+            manager.balanceOf(handler.hookAddress(), c1.toId()), o1 + p1 + s1, "D-02: token1 claims short"
+        );
         assertGt(handler.ghost_swaps(), 0, "vacuous: no swaps");
         // The constructor's seed swap is surcharged in a ring-active block, so every run has a charge and a V check.
         assertGt(handler.ghost_charged(), 0, "vacuous: no surcharged swaps");
@@ -76,5 +157,29 @@ contract LowtideInvariants is Test {
         assertGt(handler.ghost_adds(), 0, "vacuous: no adds");
         assertGt(handler.ghost_removes(), 0, "vacuous: no removals");
         assertGt(handler.ghost_rolls(), 0, "vacuous: no block rolls");
+    }
+
+    /// @notice One currency of D-01: the identity holds with `0 <= dust <= bound`.
+    /// @param collected Fees minted to the hook.
+    /// @param claimed Paid out by claims.
+    /// @param owed Owed to positions.
+    /// @param pending Unsettled earnings, by the oracle.
+    /// @param open The open block's `S`.
+    /// @param bound The SPEC 7.5 dust bound.
+    /// @param currency "0" or "1", for the message.
+    function _assertConserved(
+        uint256 collected,
+        uint256 claimed,
+        uint256 owed,
+        uint256 pending,
+        uint256 open,
+        uint256 bound,
+        string memory currency
+    ) internal pure {
+        uint256 accounted = claimed + owed + pending + open;
+        assertGe(collected, accounted, string.concat("D-01: token", currency, " dust below zero"));
+        assertLe(
+            collected - accounted, bound, string.concat("D-01: token", currency, " dust above the bound")
+        );
     }
 }

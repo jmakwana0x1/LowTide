@@ -1,0 +1,65 @@
+"""Independent ledger reference for LOWTIDE: what a position earns from a pool's entries (SPEC 7.1, 7.2).
+
+Written from docs/SPEC.md, sharing no code with src/. Band edges and the real-valued contribution come from
+depth_reference.py, itself independent of the Solidity. All arithmetic is exact: contributions are exact
+rationals floored once (SPEC 13 "Contribution"), and each earning is floor(c * w / 2^96) (SPEC 13 "Earnings").
+
+    entry_rate(S, D)                      SPEC 3 step 1: w = floor(S * 2^96 / D)
+    liquidity_at_open(history, q)         SPEC 7.2: the last change strictly before block q, else zero
+    earnings(entries, lower, upper, history, band_bps)
+                                          SPEC 7.1, summed over entries, per side
+"""
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from depth_reference import Q96, band_edges, contribution_truth, sqrt_at_tick  # noqa: E402
+
+
+def entry_rate(surcharge: int, depth: int) -> int:
+    """SPEC 3 step 1: the entry rate of a side, rounded down (SPEC 13 "Entry rate w")."""
+    return surcharge * Q96 // depth
+
+
+def liquidity_at_open(history: list[tuple[int, int]], q: int) -> int:
+    """SPEC 7.2: the position's liquidity at the open of block q, the last change with block < q, else zero.
+    `history` is (block, liquidity after the change), in block order; a later change in the same block wins."""
+    liq = 0
+    for block, value in history:
+        if block < q:
+            liq = value
+    return liq
+
+
+def earnings(entries: list[tuple[int, int, int, int]], lower: int, upper: int, history: list[tuple[int, int]],
+             band_bps: int) -> tuple[int, int]:
+    """SPEC 7.1: (earned0, earned1) from `entries` = (block, sqrtPriceX96, w_bid, w_ask)."""
+    s_lower, s_upper = sqrt_at_tick(lower), sqrt_at_tick(upper)
+    e0 = e1 = 0
+    for block, p, w_bid, w_ask in entries:
+        liq = liquidity_at_open(history, block)
+        if liq == 0:
+            continue
+        e_bid, e_ask = band_edges(p, band_bps)
+        c_bid = math.floor(contribution_truth(liq, s_lower, s_upper, p, e_bid))  # down, once
+        c_ask = math.floor(contribution_truth(liq, s_lower, s_upper, p, e_ask))  # down, once
+        e0 += c_bid * w_bid // Q96  # down (SPEC 13 "Earnings")
+        e1 += c_ask * w_ask // Q96  # down (SPEC 13 "Earnings")
+    return e0, e1
+
+
+def _self_check() -> None:
+    # Appendix B.3: surcharge 20 over depth 60,000 pays contributions 40,000 and 20,000 13 and 6, dust 1.
+    w = entry_rate(20, 60_000)
+    assert (40_000 * w // Q96, 20_000 * w // Q96) == (13, 6)
+    assert liquidity_at_open([(5, 7), (9, 0)], 5) == 0
+    assert liquidity_at_open([(5, 7), (9, 0)], 6) == 7
+    assert liquidity_at_open([(5, 7), (9, 0)], 10) == 0
+
+
+if __name__ == "__main__":
+    _self_check()
+    print("lowtide_reference: self-check passed")

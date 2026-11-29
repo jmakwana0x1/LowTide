@@ -116,7 +116,7 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 **Goal.** Each block's surcharge reaches exactly the liquidity present at its open, pro rata to contribution, and can be claimed by the owner only.
 **Spec.** 7.
 **Deliverables.**
-- Block close and `src/libraries/EntryLog.sol`; `src/libraries/PositionLedger.sol` with segments and paged `settle`; `claim` through `SafeCallback` unlock, burn and take.
+- Block close and `src/libraries/EntryLog.sol`; `src/libraries/PositionLedger.sol` with segments and paged `settle`; `claim` through a PoolManager unlock, burn and take, with `unlockCallback` guarded by `BaseHook`'s `onlyPoolManager` (v4-periphery `SafeCallback` cannot be inherited beside OpenZeppelin `BaseHook`: both declare `poolManager`). The hook takes the PositionManager address as a constructor immutable for the SPEC 7.4 owner check.
 - `test/utils/ReferenceLedger.sol` oracle; `reference/lowtide_reference.py` and `test/diff/Ledger.diff.t.sol`.
 - Handler gains `agedLP`, `jit`, `settler`; `afterInvariant` checks D-01, D-02, D-05. Once the block close carries `S` forward (SPEC 3 step 1), update `LowtideHandler._observeOpen`, whose closed-plus-last `S` sum assumes `S` restarts at zero each block (P3 spec-guardian).
 - Unit test reproducing Appendix B.3 exactly.
@@ -129,6 +129,7 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 **Goal.** Young exits pay exactly the discount they created and forfeit what they earned; receipts record it all.
 **Spec.** 8, 9, 10.
 **Deliverables.**
+- Receipt updates in `settle` (SPEC 7.3 says it updates the receipt; P4 left receipts to this phase).
 - Lots, forfeits, refunds through `afterRemoveLiquidityReturnDelta`, `W` accrual for aged removals: `src/libraries/ExitPricing.sol` and the `PositionLedger` extension.
 - `src/libraries/Receipts.sol`, `receiptOf`, `pendingReceipt`, `src/interfaces/IDepthReceipt.sol`.
 - `src/periphery/ReceiptGatedIncentives.sol`.
@@ -153,6 +154,7 @@ A gate passes when `make gate` is green locally and every CI job is green on the
   - pack `OpenState` into 4 slots with `uint16` rates (`maxRatePips <= 50,000`), which changes the `openOf` ABI and needs a SPEC 3 step 6 line;
   - add a cold variant of the later-swap row, since the current one runs with the open slot warm.
 - Gas items deferred from the P3 gas review: a ring-active bit in `OpenState.flags` so `_recordSwap` skips the ring read when no lot is young (about 2,000 gas per swap; changes what `flags` means, so it needs a SPEC 3 step 6 line, and the bit must stay out of `BlockRecord.flags`); a hook-only gas row for the surcharge, apart from the router and pool swap.
+- Gas items deferred from the P4 gas review: hoist the two band-edge square roots out of the settlement loop (a `BandEdges` helper of factors that depend only on `bandBps`; P1 code); cache the live segment in `PositionLedger.settle`; pass the ledger id and record from `claim` into `_settle`; write `cursor` and `owed` as whole slots; write a new position's record as one struct; a two-segment settlement row.
 - Halmos engines of R-02 (`check_R02_rateMonotone`, `check_R02_rateBounded`) and R-06 (`check_R06_decayBounded`), moved from P2, and of C-02's exact-input rounding (`check_C02_feeExactInRoundsUp`), moved from P3: on CI they exceeded the 60 s budget even on narrowed domains and config corners. Land them with a stronger solver (for example bitwuzla through `--solver`) or a longer budget, then set PROPERTIES back to `proved`. The full-domain fuzz twins carry both properties meanwhile.
 - `make mutate` at or above 85% killed, with `docs/MUTATION.md` triaging every survivor.
 - `docs/STATIC_ANALYSIS.md` triaging Slither and Aderyn; remove `continue-on-error` from the CI `static` job.
@@ -167,7 +169,7 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 
 **Goal.** Everything a judge needs to verify is on chain, scripted, and linked.
 **Deliverables.**
-- `script/Deploy.s.sol`: mine flags with `HookMiner`, deploy through the CREATE2 deployer with salt and initcode, never `new Hook{salt}`; assert the deployed address equals the mined one; skip mined addresses starting `0x91`.
+- `script/Deploy.s.sol`: deploy the linked libraries `BandMeter` and `PositionLedger` (ADR-016) and link them into the hook's initcode first; mine flags with `HookMiner`, deploy through the CREATE2 deployer with salt and initcode, never `new Hook{salt}`; assert the deployed address equals the mined one; skip mined addresses starting `0x91`.
 - `script/CreatePool.s.sol` and `script/Demo.s.sol`: the six demo steps of `private/PRESENTATION.md`, each printing its transaction hash; contracts verified on the explorer.
 - `test/fork/UnichainSepolia.t.sol` green against the live deployment.
 - Dashboard: one static page that draws the depth bar (the central visual) from live Unichain Sepolia state.

@@ -8,8 +8,12 @@ import {
     BlockRecord,
     ConfigField,
     DeclineReason,
+    Entry,
     OpenState,
+    Owed,
     PoolConfig,
+    PositionMeta,
+    Segment,
     Side
 } from "../types/LowtideTypes.sol";
 
@@ -96,21 +100,34 @@ interface ILowtide {
     );
 
     /// @notice Fires when `settle` processes a page of entries for a position (SPEC 7.3).
-    /// @param positionKey The v4 position key.
+    /// @param poolId The v4 pool id.
+    /// @param positionKey The v4 position key, unique within the pool.
     /// @param fromIndex First entry index processed.
     /// @param toIndex Entry index the cursor advanced to, exclusive.
     /// @param earned0 Earnings credited, in token0.
     /// @param earned1 Earnings credited, in token1.
     event Settled(
-        bytes32 indexed positionKey, uint256 fromIndex, uint256 toIndex, uint256 earned0, uint256 earned1
+        PoolId indexed poolId,
+        bytes32 indexed positionKey,
+        uint256 fromIndex,
+        uint256 toIndex,
+        uint256 earned0,
+        uint256 earned1
     );
 
     /// @notice Fires when a position owner claims what it is owed (SPEC 7.4).
-    /// @param positionKey The v4 position key.
+    /// @param poolId The v4 pool id.
+    /// @param positionKey The v4 position key, unique within the pool.
     /// @param to Recipient of the tokens.
     /// @param amount0 Amount paid, in token0.
     /// @param amount1 Amount paid, in token1.
-    event Claimed(bytes32 indexed positionKey, address indexed to, uint256 amount0, uint256 amount1);
+    event Claimed(
+        PoolId indexed poolId,
+        bytes32 indexed positionKey,
+        address indexed to,
+        uint256 amount0,
+        uint256 amount1
+    );
 
     /// @notice A pool is not bound to this hook: `createPool` got a key for another hook, or `beforeInitialize`
     ///         found no stored config (SPEC 2.3).
@@ -168,4 +185,58 @@ interface ILowtide {
     /// @return w0Ask Stored `W0` on the ask side, in token1.
     /// @return lastBlock Block `b0` of the last write, in blocks.
     function withheldOf(PoolId poolId) external view returns (uint256 w0Bid, uint256 w0Ask, uint256 lastBlock);
+
+    /// @notice Credits a position with its earnings from up to `maxEntries` entries past its cursor (SPEC 7.3).
+    /// @dev Permissionless. The result never depends on how settlement is paged (D-06), and liquidity changes never
+    ///      wait for it (D-07).
+    /// @param poolId The v4 pool id.
+    /// @param positionKey The v4 position key, unique within the pool.
+    /// @param maxEntries Most entries to process, in entries.
+    /// @return earned0 Earnings credited in this call, in token0.
+    /// @return earned1 Earnings credited in this call, in token1.
+    function settle(PoolId poolId, bytes32 positionKey, uint256 maxEntries)
+        external
+        returns (uint256 earned0, uint256 earned1);
+
+    /// @notice Settles a position, then pays everything it is owed to `to` (SPEC 7.4).
+    /// @dev Only the owner may claim: the PositionManager NFT owner when the position's sender is the PositionManager,
+    ///      the sender otherwise (S-03). Non-reentrant; the payout burns the hook's ERC-6909 claims and takes the tokens
+    ///      inside a PoolManager unlock (S-05).
+    /// @param poolId The v4 pool id.
+    /// @param positionKey The v4 position key, unique within the pool.
+    /// @param to Recipient of the tokens.
+    /// @param maxEntries Most entries to settle first, in entries.
+    /// @return amount0 Paid, in token0.
+    /// @return amount1 Paid, in token1.
+    function claim(PoolId poolId, bytes32 positionKey, address to, uint256 maxEntries)
+        external
+        returns (uint256 amount0, uint256 amount1);
+
+    /// @notice Returns a position's record, its settlement cursor and what it is owed.
+    /// @param poolId The v4 pool id.
+    /// @param positionKey The v4 position key, unique within the pool.
+    /// @return meta Ticks, sender and salt; all zero for an unknown position.
+    /// @return cursor Index of the next entry `settle` processes.
+    /// @return owed Owed per currency.
+    function positionOf(PoolId poolId, bytes32 positionKey)
+        external
+        view
+        returns (PositionMeta memory meta, uint256 cursor, Owed memory owed);
+
+    /// @notice Returns a position's live segments, oldest first; settlement deletes the ones it has passed.
+    /// @param poolId The v4 pool id.
+    /// @param positionKey The v4 position key, unique within the pool.
+    /// @return segments The live segments.
+    function segmentsOf(PoolId poolId, bytes32 positionKey) external view returns (Segment[] memory segments);
+
+    /// @notice Returns how many entries a pool has appended.
+    /// @param poolId The v4 pool id.
+    /// @return The entry count.
+    function entryCount(PoolId poolId) external view returns (uint256);
+
+    /// @notice Returns one of a pool's entries.
+    /// @param poolId The v4 pool id.
+    /// @param index The entry's index.
+    /// @return The entry.
+    function entryAt(PoolId poolId, uint256 index) external view returns (Entry memory);
 }

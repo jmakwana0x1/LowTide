@@ -114,17 +114,17 @@ abstract contract LowtideFixture is Test {
     /// @return deployed The hook, at the mined address.
     function _deployHook(uint160 flags) internal returns (LowtideHook deployed) {
         (address mined, bytes32 salt) = _mineHookAddress(flags);
-        deployed = new LowtideHook{salt: salt}(manager);
+        deployed = new LowtideHook{salt: salt}(manager, address(posm));
         assertEq(address(deployed), mined, "hook landed at an unmined address");
     }
 
     /// @notice Mines the hook address for `flags` with v4-periphery `HookMiner`, deploying from this contract.
     /// @param flags The 14-bit permission bitmap the address must carry.
-    /// @return mined The address `new LowtideHook{salt: salt}(manager)` deploys to.
+    /// @return mined The address `new LowtideHook{salt: salt}(manager, address(posm))` deploys to.
     /// @return salt The CREATE2 salt.
     function _mineHookAddress(uint160 flags) internal view returns (address mined, bytes32 salt) {
         (mined, salt) = HookMiner.find(
-            address(this), flags, type(LowtideHook).creationCode, abi.encode(address(manager))
+            address(this), flags, type(LowtideHook).creationCode, abi.encode(address(manager), address(posm))
         );
     }
 

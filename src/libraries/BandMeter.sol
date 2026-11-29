@@ -19,6 +19,8 @@ import {DeclineReason, MAX_WALK_STEPS} from "../types/LowtideTypes.sol";
 /// @dev Ported from KEEL `DepthLib` (commit c9a5533). The external `ITickSource` reads become internal
 ///      `StateLibrary` reads (`extsload`); `walkSegments` is dropped because registration bounds every walk
 ///      within `MAX_WALK_STEPS` (SPEC 2.3, M-03).
+///      `walk` is `external`, so the hook `delegatecall`s this linked library for its walk, which keeps the loop out of
+///      the hook's runtime code (EIP-170, ADR-016); the closed form and helpers stay internal.
 library BandMeter {
     using StateLibrary for IPoolManager;
 
@@ -105,7 +107,7 @@ library BandMeter {
     /// @param p Start state, target and early-stop depth.
     /// @return m The walk record.
     function walk(IPoolManager manager, PoolId poolId, WalkParams memory p)
-        internal
+        external
         view
         returns (Walk memory m)
     {
