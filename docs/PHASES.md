@@ -96,6 +96,21 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 
 ## P4: Distribution (Mon 30 Nov)
 
+**Hand-off from the P3 session.** Read before planning.
+- Design points to settle in plan mode:
+  - **Claim ownership needs the PositionManager address.** `claim` checks `ownerOf` on the PositionManager (SPEC 7.4), so the hook needs that address, for example as a constructor immutable. That changes the constructor, the mined address and `LowtideFixture._deployHook`.
+  - **Receipts are P5.** SPEC 7.3 says `settle` "updates the receipt", but receipts belong to P5 (SPEC 9). Keep that part out of P4 and note it on the card.
+  - **Segment liquidity.** Take `L_after` from the PoolManager (`StateLibrary.getPositionLiquidity`), never from the callback's own arithmetic.
+  - **Entries.** One entry is 3 slots: `{block, p_q}`, `w_bid`, `w_ask`. The open at `b` closes the stored open `q`.
+  - **When `S` carries.** `S` carries forward when `D` is inexact or zero. When `w` floors to zero, `S` is dust (SPEC 7.5). Write the entry index into `q`'s ring record when one exists.
+  - **Handler.** `LowtideHandler._observeOpen` sums `S` as closed plus last, assuming `S` restarts at zero each block. Carry breaks that; update it along with D-01.
+- Working on the 4 GB WSL machine:
+  - **One forge, halmos or python job at a time.** `FOUNDRY_THREADS=2 make gate` finishes where the default sometimes runs out of memory. Halmos, deep invariants, `make diff` and `make mutate` run on CI only.
+  - **`block.number` under via-IR.** It is cached within one test function, so `vm.roll(block.number + 1)` twice lands on the same block. In tests read `vm.getBlockNumber()`; a handler action is its own call, so `block.number` is fine there.
+  - **Stale invariant failures.** A failure persisted from a red run replays under `cache/invariant/failures/<Suite>/`. Delete that file, not the whole cache.
+  - **Fixing an earlier phase mid-phase.** Commit the fix from the worktree at `cache/chore-wt` (gitignored, `lib/` symlinked). Then fast-forward `main` or cherry-pick it, setting aside the in-progress copies of any shared files first.
+- **Halmos on CI** cannot close a check with several symbolic divisions over a symbolic denominator within 60 s. Keep each check to one division, or plan a fuzz twin and an engine move as with R-02.
+
 **Goal.** Each block's surcharge reaches exactly the liquidity present at its open, pro rata to contribution, and can be claimed by the owner only.
 **Spec.** 7.
 **Deliverables.**
@@ -136,7 +151,7 @@ A gate passes when `make gate` is green locally and every CI job is green on the
   - pack `OpenState` into 4 slots with `uint16` rates (`maxRatePips <= 50,000`), which changes the `openOf` ABI and needs a SPEC 3 step 6 line;
   - add a cold variant of the later-swap row, since the current one runs with the open slot warm.
 - Gas items deferred from the P3 gas review: a ring-active bit in `OpenState.flags` so `_recordSwap` skips the ring read when no lot is young (about 2,000 gas per swap; changes what `flags` means, so it needs a SPEC 3 step 6 line, and the bit must stay out of `BlockRecord.flags`); a hook-only gas row for the surcharge, apart from the router and pool swap.
-- Halmos engines of R-02 (`check_R02_rateMonotone`, `check_R02_rateBounded`) and R-06 (`check_R06_decayBounded`), moved from P2: on CI they exceeded the 60 s budget even on narrowed domains and config corners. Land them with a stronger solver (for example bitwuzla through `--solver`) or a longer budget, then set PROPERTIES back to `proved`. The full-domain fuzz twins carry both properties meanwhile.
+- Halmos engines of R-02 (`check_R02_rateMonotone`, `check_R02_rateBounded`) and R-06 (`check_R06_decayBounded`), moved from P2, and of C-02's exact-input rounding (`check_C02_feeExactInRoundsUp`), moved from P3: on CI they exceeded the 60 s budget even on narrowed domains and config corners. Land them with a stronger solver (for example bitwuzla through `--solver`) or a longer budget, then set PROPERTIES back to `proved`. The full-domain fuzz twins carry both properties meanwhile.
 - `make mutate` at or above 85% killed, with `docs/MUTATION.md` triaging every survivor.
 - `docs/STATIC_ANALYSIS.md` triaging Slither and Aderyn; remove `continue-on-error` from the CI `static` job.
 - `v4-security-reviewer` subagent run against `docs/THREAT_MODEL.md`; every finding fixed or recorded.
