@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.9, 2026-11-29. Status: normative.
+Version 1.1.10, 2026-11-29. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -68,7 +68,7 @@ LOWTIDE is a Uniswap v4 hook that makes executable depth the unit of both price 
 
 `_openBlock(PoolKey key)` runs inside `beforeAddLiquidity`, `beforeRemoveLiquidity` and `beforeSwap` whenever the pool's stored open is from an earlier block. It is the only code path that walks the tick book. In order:
 
-1. **Close the previous open block `q`.** For each side with `S_s(q) > 0`: if `D_s(q)` is exact and nonzero, set `w_s(q) = floor(S_s(q) * RATE_SCALE / D_s(q))`; otherwise carry `S_s(q)` forward into block `b`'s `S_s`. If either `w_s(q)` is nonzero, append `Entry{q, p_q, w_bid, w_ask}` and write its index into `q`'s ring record when one exists.
+1. **Close the previous open block `q`.** For each side with `S_s(q) > 0`: if `D_s(q)` is exact and nonzero, set `w_s(q) = floor(S_s(q) * RATE_SCALE / D_s(q))`; otherwise carry `S_s(q)` forward into block `b`'s `S_s`. If either `w_s(q)` is nonzero, append `Entry{q, p_q, w_bid, w_ask}` and write its index into `q`'s ring record when one exists. Carried surcharge joins the next block's `S` and is paid to the liquidity present at the next open whose depth is exact and nonzero: it rewards whoever refills the side, which can be liquidity that arrived after the charged swaps (section 14).
 2. **Read the open price** `p_b` and the active liquidity from the PoolManager through `StateLibrary`.
 3. **Read withheld depth** at block `b` (section 5.2). The open reads the decayed value; it never writes it back.
 4. **Measure both sides** (section 4). The walk is `FULL` when the ring is active (some lot is younger than `k`, section 8) and `EARLY_STOP` otherwise. An early-stop walk ends as soon as accumulated depth reaches `T_s * (1 - s0) - W_s`, which proves the rate is zero without walking the rest of the band. Before measuring, the open expires up to `EXPIRY_PER_OPEN` matured lots and moves the young pointer to `p_b`; a `FULL` walk also walks the ghost book of young liquidity alongside the pool and yields `Yhat_s(b)` (section 8.3).
@@ -155,7 +155,7 @@ Every liquidity change at block `b` appends `Segment{fromBlock: b, liquidity: L_
 
 ### 7.3 Settlement
 
-`settle(PoolId poolId, bytes32 positionKey, uint256 maxEntries)` is permissionless. A position is identified by its pool and its v4 position key `keccak256(sender, tickLower, tickUpper, salt)`: v4 keys are unique only within a pool, so the same sender, ticks and salt in two LOWTIDE pools are two positions. It processes entries from the position's cursor up to `maxEntries` of them, adds earnings to `owed0` and `owed1`, updates the receipt, and advances the cursor. Results never depend on page size (property D-06). Liquidity changes never wait for settlement: a change only appends a segment (property D-07).
+`settle(PoolId poolId, bytes32 positionKey, uint256 maxEntries)` is permissionless. A position is identified by its pool and its v4 position key `keccak256(sender, tickLower, tickUpper, salt)`: v4 keys are unique only within a pool, so the same sender, ticks and salt in two LOWTIDE pools are two positions. It processes entries from the position's cursor up to `maxEntries` of them, adds earnings to `owed0` and `owed1`, updates the receipt, and advances the cursor. Results never depend on page size (property D-06). `owed` is stored as `uint128` per currency and saturates at `2^128 - 1` rather than revert, so settlement never blocks; earnings past the cap would stay in the hook as dust, which no real token supply reaches. Liquidity changes never wait for settlement: a change only appends a segment (property D-07).
 
 ### 7.4 Claims
 
@@ -325,6 +325,7 @@ Bunni v2 lost about $8.4M in September 2025 to rounding directions that were saf
 8. Settlement costs one entry read per surcharged block since the position last settled, paged. Appendix A removes that cost.
 9. `createPool` is permissionless and a `PoolKey` initializes once, so the first caller fixes a key's config and starting price. A squatter can bind the canonical pair, fee and spacing to a config within the SPEC 2.1 bounds that the intended curator would not choose. The bounds cap the damage at `maxRatePips` of 5%. Integrators and LPs read `configOf(poolId)` before routing or providing liquidity, and a curator can register the same pair under another fee or spacing.
 10. An exact-input swap that stops at its price limit pays the surcharge on its full specified input `A`, not on the smaller input that filled (section 6.1). v4 offers no input-currency delta after an exact-input swap. A swap-to-price call (a huge `amountSpecified` stopped by its limit) on a short side therefore owes a fee it cannot settle and reverts, though the bare pool would accept it (property C-05 states the exception). Routers and rebalancers that swap to a price, or quote with limits, should swap exact output, which pays only on what fills.
+11. Surcharge collected while a side's exact depth was zero (an empty band) carries to the next exact open (section 3 step 1) and is paid to the liquidity present there, which can be liquidity added in the block after the charged swaps. Capturing it this way requires providing that depth at the next open, and from P5 a young exit forfeits what it earned, so a quick add-and-leave keeps nothing; one that stays `k` blocks has refilled the side.
 
 ## 15. Amending this spec
 
