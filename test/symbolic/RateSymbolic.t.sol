@@ -63,22 +63,32 @@ contract RateSymbolic is SymTest, Test {
         assertTrue(fee == 0 || fee < a);
     }
 
-    /// @notice Property C-02: both fees round up once (SPEC 13, "Fee"): the exact-input fee is the least integer
-    ///         with `fee * (PIPS + r) >= A * r` unless waived, and the exact-output fee the least with
-    ///         `fee * PIPS >= N * r`.
-    function check_C02_feeRoundsUp() public pure {
+    /// @notice Property C-02, exact input: the fee rounds up once (SPEC 13, "Fee"): unless waived it is the least
+    ///         integer with `fee * (PIPS + r) >= A * r`.
+    /// @dev One check per fee keeps each proof to one symbolic division, within the CI solver budget.
+    function check_C02_feeExactInRoundsUp() public pure {
         uint256 a = svm.createUint(AMOUNT_BITS, "a");
         uint24 r = uint24(svm.createUint(24, "r"));
         vm.assume(a > 0 && r <= MAX_MAX_RATE_PIPS);
 
-        uint256 feeIn = RateCurve.feeExactIn(a, r);
-        uint256 feeOut = RateCurve.feeExactOut(a, r);
+        uint256 fee = RateCurve.feeExactIn(a, r);
 
-        if (feeIn != 0) {
-            assertGe(feeIn * (PIPS + r), a * r);
-            assertLt((feeIn - 1) * (PIPS + r), a * r);
+        if (fee != 0) {
+            assertGe(fee * (PIPS + r), a * r);
+            assertLt((fee - 1) * (PIPS + r), a * r);
         }
-        assertGe(feeOut * PIPS, a * r);
-        if (feeOut != 0) assertLt((feeOut - 1) * PIPS, a * r);
+    }
+
+    /// @notice Property C-02, exact output: the fee rounds up once (SPEC 13, "Fee"): it is the least integer with
+    ///         `fee * PIPS >= N * r`.
+    function check_C02_feeExactOutRoundsUp() public pure {
+        uint256 n = svm.createUint(AMOUNT_BITS, "n");
+        uint24 r = uint24(svm.createUint(24, "r"));
+        vm.assume(r <= MAX_MAX_RATE_PIPS);
+
+        uint256 fee = RateCurve.feeExactOut(n, r);
+
+        assertGe(fee * PIPS, n * r);
+        if (fee != 0) assertLt((fee - 1) * PIPS, n * r);
     }
 }

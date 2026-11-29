@@ -59,7 +59,11 @@ contract LowtideInvariants is Test {
 
     /// @notice Property C-05: no swap reverted inside the hook or against a hook delta.
     function invariant_C05_noHookReverts() public view {
-        assertEq(handler.ghost_hookReverts(), 0, "C-05: the hook made a swap revert");
+        assertEq(
+            handler.ghost_hookReverts(),
+            0,
+            string.concat("C-05: the hook made a swap revert: ", vm.toString(handler.ghost_lastHookRevert()))
+        );
     }
 
     /// @notice Call summary: the invariants are only meaningful if swaps of both kinds, charges, LP actions and

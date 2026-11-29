@@ -64,6 +64,8 @@ contract LowtideHandler is Books {
     uint256 public ghost_volumeChecks;
     /// @notice Swap reverts other than the pool's own price-limit and zero-amount errors; C-05 needs zero.
     uint256 public ghost_hookReverts;
+    /// @notice Revert data of the last swap revert counted in `ghost_hookReverts`, for the C-05 failure message.
+    bytes public ghost_lastHookRevert;
     /// @notice Swap reverts the pool raises itself: price limits and zero amounts.
     uint256 public ghost_poolReverts;
     /// @notice Successful surcharged swaps.
@@ -179,8 +181,12 @@ contract LowtideHandler is Books {
             else ghost_fees1 += fee;
             ghost_swaps++;
         } catch (bytes memory err) {
-            if (_isHookRevert(err)) ghost_hookReverts++;
-            else ghost_poolReverts++;
+            if (_isHookRevert(err)) {
+                ghost_hookReverts++;
+                ghost_lastHookRevert = err;
+            } else {
+                ghost_poolReverts++;
+            }
         }
         _observeOpen();
     }
