@@ -67,6 +67,8 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 
 ## P2: The open and pricing (Sat 28 Nov, afternoon)
 
+**Status:** done (85d7d6d)
+
 **Goal.** One measurement per block at the first call of any kind, priced deterministically.
 **Spec.** 3, 5.
 **Deliverables.**
@@ -99,7 +101,7 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 **Deliverables.**
 - Block close and `src/libraries/EntryLog.sol`; `src/libraries/PositionLedger.sol` with segments and paged `settle`; `claim` through `SafeCallback` unlock, burn and take.
 - `test/utils/ReferenceLedger.sol` oracle; `reference/lowtide_reference.py` and `test/diff/Ledger.diff.t.sol`.
-- Handler gains `agedLP`, `jit`, `settler`; `afterInvariant` checks D-01, D-02, D-05.
+- Handler gains `agedLP`, `jit`, `settler`; `afterInvariant` checks D-01, D-02, D-05. Once the block close carries `S` forward (SPEC 3 step 1), update `LowtideHandler._observeOpen`, whose closed-plus-last `S` sum assumes `S` restarts at zero each block (P3 spec-guardian).
 - Unit test reproducing Appendix B.3 exactly.
 **Properties.** D-01 to D-07, S-03, S-05.
 **Gate.** Locally `make gate`; every CI job green on the phase commit, including `deep invariants` (`FOUNDRY_PROFILE=ci` on `test/invariant/**`) and `differential` (`make diff`).
@@ -128,6 +130,13 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 **Deliverables.**
 - `test/recon/`: Chimera `Setup`, `BeforeAfter`, `Properties`, `TargetFunctions`, `CryticTester`, `CryticToFoundry`, reusing the Foundry handler logic; `echidna.yaml`; `medusa.json` from `medusa init`.
 - `test/symbolic/LedgerModel.t.sol`: Halmos `invariant_` on the real ledger library with a symbolic entry feed. With it in place, switch the CI `halmos` job from `make halmos` to `make halmos-all`, which adds `make halmos-ledger`.
+- Gas items deferred from the P2 gas review, each re-measured against `snapshots/open.json`:
+  - cache the bitmap word across steps in `BandMeter.walk`, guarded by M-01, M-03, M-07 and M-08;
+  - pack `_youngUntil` into the withheld `lastBlock` slot;
+  - pack `OpenState` into 4 slots with `uint16` rates (`maxRatePips <= 50,000`), which changes the `openOf` ABI and needs a SPEC 3 step 6 line;
+  - add a cold variant of the later-swap row, since the current one runs with the open slot warm.
+- Gas items deferred from the P3 gas review: a ring-active bit in `OpenState.flags` so `_recordSwap` skips the ring read when no lot is young (about 2,000 gas per swap; changes what `flags` means, so it needs a SPEC 3 step 6 line, and the bit must stay out of `BlockRecord.flags`); a hook-only gas row for the surcharge, apart from the router and pool swap.
+- Halmos engines of R-02 (`check_R02_rateMonotone`, `check_R02_rateBounded`) and R-06 (`check_R06_decayBounded`), moved from P2: on CI they exceeded the 60 s budget even on narrowed domains and config corners. Land them with a stronger solver (for example bitwuzla through `--solver`) or a longer budget, then set PROPERTIES back to `proved`. The full-domain fuzz twins carry both properties meanwhile.
 - `make mutate` at or above 85% killed, with `docs/MUTATION.md` triaging every survivor.
 - `docs/STATIC_ANALYSIS.md` triaging Slither and Aderyn; remove `continue-on-error` from the CI `static` job.
 - `v4-security-reviewer` subagent run against `docs/THREAT_MODEL.md`; every finding fixed or recorded.
