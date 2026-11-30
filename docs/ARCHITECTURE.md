@@ -15,6 +15,7 @@ src/
     BandEdges.sol                 _bandEdges, stepBound (ported), sqrt constants (SPEC 1, 2.3)
     RateCurve.sol                 Rate, fee exact-in and exact-out, dust waiver (SPEC 5.3, 6)
     Withheld.sol                  W accrual and exponential half-life decay (SPEC 5.1, 5.2)
+    BlockOpen.sol                 The open: close, measure, price, store (SPEC 3)
     EntryLog.sol                  Entry append and read, block close (SPEC 3 step 1, SPEC 7)
     PositionLedger.sol            Segments, lots on add, settlement, receipts (SPEC 7, 8.1, 9)
     ExitPricing.sol               Lot draw, forfeits, forfeited depth, withheld accrual; refunds from P5b (SPEC 8)
@@ -41,7 +42,7 @@ docs/          Spec, properties, phases, testing, decisions, threat model, prior
 
 ## 2. Contract boundaries
 
-`LowtideHook` is the only contract that holds funds or state. Libraries are `internal` except whole operations that are linked and reached by `delegatecall` against the hook's storage to keep its runtime code under EIP-170 (ADR-016): `BandMeter.walk`, `EntryLog.close`, `ExitPricing.priceExit`, and `PositionLedger.settle`, `previewReceipt`, `recordAdd` and `recordSegment`. They hold nothing. `ReceiptGatedIncentives` is a separate contract that only reads `IDepthReceipt` and holds the sponsor's budget.
+`LowtideHook` is the only contract that holds funds or state. Libraries are `internal` except whole operations that are linked and reached by `delegatecall` against the hook's storage to keep its runtime code under EIP-170 (ADR-016): `BandMeter.walk`, `BlockOpen.open`, `EntryLog.close`, `ExitPricing.priceExit`, and `PositionLedger.settle`, `previewReceipt`, `recordAdd` and `recordSegment`. They hold nothing. `ReceiptGatedIncentives` is a separate contract that only reads `IDepthReceipt` and holds the sponsor's budget.
 
 Dependencies, pinned by commit in `foundry.lock`: `Uniswap/v4-core`, `Uniswap/v4-periphery` (`HookMiner`), `OpenZeppelin/uniswap-hooks` v1.1.1 (`BaseHook`, `SafeCallback`), `Vectorized/solady` (`FixedPointMathLib.sqrt` for `stepBound`), `foundry-rs/forge-std`, `a16z/halmos-cheatcodes`, `Recon-Fuzz/chimera`.
 

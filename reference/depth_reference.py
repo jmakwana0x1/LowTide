@@ -193,6 +193,34 @@ def walk(book: Book, limit: int) -> Walk:
     return Walk(a_in, fee_total, steps, crossings)
 
 
+def ghost_walk(book: Book, young_net: dict[int, int], young_active: int, limit: int) -> tuple[int, int]:
+    """SPEC 8.3 "Young depth": the ghost book's depth from the book's price to sqrt-price `limit`, as (yhat, steps).
+    Steps follow the pool's own bitmap exactly as `walk` does; each step's amount uses the young liquidity active over
+    it with v4's amount formulas rounded **down** (SPEC 13, "Young depth"), and each initialized tick crossed applies
+    `young_net` with v4's direction convention. `young_active` is the young liquidity active at the book's tick."""
+    if limit == book.sqrt_price:
+        return 0, 0
+    zero_for_one = limit < book.sqrt_price
+    sp, tick, young = book.sqrt_price, book.tick, young_active
+    yhat = steps = 0
+    while sp != limit:
+        nxt, init = book.next_initialized(tick, zero_for_one)
+        nxt = max(MIN_TICK, min(MAX_TICK, nxt))
+        s_next = sqrt_at_tick(nxt)
+        target = limit if (s_next < limit if zero_for_one else s_next > limit) else s_next
+        # SPEC 13 "Young depth": down, per step, so Yhat never exceeds the young lots' exact depth
+        yhat += amount0_delta(target, sp, young, False) if zero_for_one else amount1_delta(sp, target, young, False)
+        sp = target
+        steps += 1
+        if sp == s_next:
+            if init:
+                net = young_net.get(nxt, 0)
+                young += -net if zero_for_one else net
+                assert young >= 0
+            tick = nxt - 1 if zero_for_one else nxt
+    return yhat, steps
+
+
 def contribution_truth(liq: int, s_lower: int, s_upper: int, s_anchor: int, s_target: int) -> Fraction:
     """SPEC 4.4, real valued: the depth that liquidity `liq` on [s_lower, s_upper) supplies between the anchor
     and the target, as an exact rational. The closed form is floor of this (SPEC 13 "Contribution")."""
