@@ -54,6 +54,9 @@ contract LowtideHandler is Books, ReferenceLedger {
     int256 internal constant SEED_SWAP = 1e21;
     /// @notice Most positions the oracle tracks over a run, live or removed, so every oracle sum stays bounded.
     uint256 internal constant MAX_TRACKED = 48;
+    /// @notice Tracked slots kept for `addPosition`: the other liquidity actions stop short of them, so no run can fill
+    ///         the oracle with JIT positions and leave the add action with no room (the D-07 and vacuity checks need adds).
+    uint256 internal constant ADD_RESERVE = 16;
     /// @notice Largest settlement page a settler draws, in entries.
     uint256 internal constant MAX_PAGE = 4;
     /// @notice Width of a JIT position, in tick spacings: inside the 2% ask band at any price.
@@ -263,7 +266,7 @@ contract LowtideHandler is Books, ReferenceLedger {
     /// @notice JIT liquidity: adds a narrow position inside the ask band, swaps through it and removes it, all in the
     ///         current block, so it is never present at an open (D-03).
     function jit(uint256 seed) external {
-        if (positions.length >= MAX_POSITIONS || tracked.length >= MAX_TRACKED) return;
+        if (positions.length >= MAX_POSITIONS || tracked.length >= MAX_TRACKED - ADD_RESERVE) return;
         (, int24 tick,,) = manager.getSlot0(bookId);
         int24 lower = _align(tick, bookKey.tickSpacing);
         _captureOpenStats();
