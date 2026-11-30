@@ -45,7 +45,8 @@ contract OpenInvariants is Test {
     }
 
     /// @notice Property R-03: every later call in the block sees exactly the measurement and rates stored at its first
-    ///         call; only `S` grows, with each surcharged swap (SPEC 6.3).
+    ///         call; only `S` grows, with each surcharged swap and forfeit, and `X`, with each young exit (SPEC 6.3,
+    ///         8.2).
     function invariant_R03_rateFixedPerBlock() public view {
         OpenState memory o = handler.currentOpen();
         // The constructor's setup adds open block 1 before the handler tracks anything; check from its first open.

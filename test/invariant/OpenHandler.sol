@@ -6,7 +6,8 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 
-import {BPS, OpenState, PoolConfig} from "../../src/types/LowtideTypes.sol";
+import {Withheld} from "../../src/libraries/Withheld.sol";
+import {BPS, OpenState, PoolConfig, WithheldState} from "../../src/types/LowtideTypes.sol";
 import {Books} from "../utils/Books.sol";
 
 /// @title OpenHandler
@@ -16,7 +17,8 @@ import {Books} from "../utils/Books.sol";
 /// @dev The book starts as `thinAsk`, so the ask side is short until LPs refill it. The fuzzer also advances
 ///      blocks between calls (`max_block_delay`), so every action checks whether the hook has opened the current
 ///      block yet, rather than tracking blocks itself. The rate oracle is SPEC 5.3 written out, independent of
-///      `RateCurve`; `W` is zero throughout Phase 2, because nothing accrues it before Phase 5.
+///      `RateCurve`, on priced depth `D + W`: since Phase 5 aged removals accrue `W`, read from the hook's stored
+///      `(W0, b0)` and decayed with `Withheld.valueAt` (R-06 checks that function on its own).
 contract OpenHandler is Books {
     using StateLibrary for IPoolManager;
 
@@ -35,9 +37,9 @@ contract OpenHandler is Books {
     uint256 public ghost_fullDepthBid;
     /// @notice Full-walk ask depth before the first call of `ghost_expectedBlock`, in token1.
     uint256 public ghost_fullDepthAsk;
-    /// @notice SPEC 5.3 bid rate on the full-walk depth, in pips.
+    /// @notice SPEC 5.3 bid rate on the full-walk depth plus withheld depth, in pips.
     uint24 public ghost_fullRateBid;
-    /// @notice SPEC 5.3 ask rate on the full-walk depth, in pips.
+    /// @notice SPEC 5.3 ask rate on the full-walk depth plus withheld depth, in pips.
     uint24 public ghost_fullRateAsk;
     /// @notice Hash of the open state read right after the first call of `ghost_expectedBlock`.
     bytes32 public ghost_firstOpenHash;
@@ -109,11 +111,13 @@ contract OpenHandler is Books {
     }
 
     /// @notice Hash of everything an open measured and priced: every `OpenState` field except `S`, which grows with
-    ///         each surcharged swap in the block (SPEC 6.3).
+    ///         each surcharged swap and forfeit in the block (SPEC 6.3, 8.2), and the forfeited depth `X`, which grows
+    ///         with each young exit in the block (SPEC 8.2).
     /// @param o An open.
     /// @return The hash.
     function measurementHash(OpenState memory o) public pure returns (bytes32) {
         (o.surchargeBid, o.surchargeAsk) = (0, 0);
+        (o.forfeitedBid, o.forfeitedAsk) = (0, 0);
         return keccak256(abi.encode(o));
     }
 
@@ -133,8 +137,13 @@ contract OpenHandler is Books {
         ghost_expectedBlock = block.number;
         ghost_fullDepthBid = _walk(eBid, 0).depth;
         ghost_fullDepthAsk = _walk(eAsk, 0).depth;
-        ghost_fullRateBid = _specRate(ghost_fullDepthBid, cfg.targetBid, cfg);
-        ghost_fullRateAsk = _specRate(ghost_fullDepthAsk, cfg.targetAsk, cfg);
+        (uint256 w0Bid, uint256 w0Ask, uint256 lastBlock) = hook.withheldOf(bookId);
+        // Stored values fit their uint128 and uint64 fields, so the casts are exact.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        WithheldState memory w = WithheldState(uint128(w0Bid), uint128(w0Ask), uint64(lastBlock));
+        (uint256 wBid, uint256 wAsk) = Withheld.valueAt(w, block.number, cfg.halfLifeBlocks);
+        ghost_fullRateBid = _specRate(ghost_fullDepthBid + wBid, cfg.targetBid, cfg);
+        ghost_fullRateAsk = _specRate(ghost_fullDepthAsk + wAsk, cfg.targetAsk, cfg);
     }
 
     /// @notice After the block's first call, records the open it stored, for R-03.
