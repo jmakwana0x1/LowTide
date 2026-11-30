@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.13, 2026-11-30. Status: normative.
+Version 1.1.14, 2026-11-30. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -219,7 +219,7 @@ In both terms, only the counterfactual rate is unfloored: `rate_s(P - c)` and `r
 
 `R_s = sum over ring records q <= b with Y_q > 0 of max(individual_s(q, Y_q), share_s(q, Y_q))`
 
-where the counterfactual `rate_s(.)` is the unfloored ramp above, evaluated on the stored priced depth, and `r_s(q)` is the stored charged rate. A ring slot whose stored block is not `q` means no open happened in block `q`, so it contributes nothing. Because `cup` rounds up, each young amount's `cup` is at least its exact contribution; because the ghost walk rounds down, `Yhat_s(q)` is at most the exact contribution of all young liquidity at `q`. So the `cup` values of any partition of that liquidity into young amounts, whether by lot, removal or owner, sum to at least `Yhat_s(q)` while the queue is current, and their shares sum to at least `J_s(q)` however the liquidity is split. The individual term stays as a floor. A removal's young draw counts as one lot of its position for the argument of section 8.4.
+where the counterfactual `rate_s(.)` is the unfloored ramp above, evaluated on the stored priced depth, and `r_s(q)` is the charged rate. The ring record keeps `P_s(q)`, not the rate, so `r_s(q)` is recomputed as `rate_s(P_s(q))` with section 5.3's floor, exactly as the open computed it; the stored `P` saturates only above every target, where both are zero. A ring slot whose stored block is not `q` means no open happened in block `q`, so it contributes nothing. Because `cup` rounds up, each young amount's `cup` is at least its exact contribution; because the ghost walk rounds down, `Yhat_s(q)` is at most the exact contribution of all young liquidity at `q`. So the `cup` values of any partition of that liquidity into young amounts, whether by lot, removal or owner, sum to at least `Yhat_s(q)` while the queue is current, and their shares sum to at least `J_s(q)` however the liquidity is split. The individual term stays as a floor. A removal's young draw counts as one lot of its position for the argument of section 8.4.
 
 **Never a lower bound.** Every record that prices a lot was written at an open where that lot was young, so the ring was active, SPEC 3 step 4 forced a `FULL` walk, and both `P_s(q)` and `Yhat_s(q)` are complete measurements unless that side was declined, in which case it contributes nothing.
 
