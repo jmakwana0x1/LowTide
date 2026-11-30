@@ -140,12 +140,24 @@ A gate passes when `make gate` is green locally and every CI job is green on the
   - **Handler.** `LowtideHandler` tracks positions in `ReferenceLedger` with a liquidity history that ignores lots. Young-exit forfeits will change earnings, so the oracle must model them, or D-05 will fail.
 - The P4 hand-off's working practice still applies: one heavy job at a time on the 4 GB machine; halmos, deep invariants, diff and mutation on CI; `vm.getBlockNumber()` in tests; delete stale persisted invariant failures; fix earlier phases from the `cache/chore-wt` worktree.
 
+**P5a notes (lots, forfeits, withheld accrual, receipts).** Delivered in three green steps (5a, 5b, 5c); the card is marked done after 5c.
+- SPEC 1.1.11 and 1.1.12 settled the hand-off questions: a claimed forfeit is taken from the withdrawn principal, receipts are gross, and a young part present at its removal block's open joins the forfeited depth `X`, so that block's entry divides by `D - X`.
+- **Code size.** The hook is 24,554 bytes after 5a, 22 under EIP-170. P5b must first move `_openBlock` (and the ghost walk with it) into a linked library, as ADR-016's P5 update describes, and run `forge build --sizes` after each piece.
+- Refunds join the same remove delta as the forfeit take, so they must be capped by what remains of the principal after it (PositionManager's `validateMinOut`).
+- The settlement gas rows rose by about 60,000 with the receipt writes; the gas-auditor's findings from 5a are recorded in the 5a commit body.
+- Carried from the 5a reviews into 5b planning:
+  - **Forfeit scan cost.** `_forfeitOf` walks each young part's lifetime separately, so a removal drawing many lots costs about `parts * age` entry visits (about `k^2 / 2` at worst, past a block's gas). An O(k) walk needs SPEC 8.2 to sum one floor per entry over the young liquidity present (`floor(c(Y_q) * w)`), which stays solvent by floor superadditivity but changes the formula: decide it in plan mode, then publish a worst-case young-removal gas row at `k`.
+  - **Conversion overflow.** `convertUp` converts the whole shortfall before capping, so an extreme amount at an extreme price can overflow `mulDiv`. Earnings bound it today; refunds reuse it, so cap the request by what the other currency can cover before converting (X-05).
+  - **Matured lots.** SPEC 8.1 consumes matured but unexpired lots youngest first and reverses their ghost amounts; 5a's `_consumeLots` stops at the first aged lot, which is right only without the ghost book (X-07).
+  - **Receipt net.** SPEC 9 calls `earned - forfeited` the net, but `forfeited` includes the unsettled part (never in `earned`) and converted amounts; settle the wording through SPEC 15.
+- Carried into 5c: `ReceiptGatedIncentives` should also void on a positive `forfeited` delta (a young LP can settle, then exit young and keep supplied depth), and SPEC 14 should state that a claimed forfeit is taken from whoever removes (an NFT buyer pays for the seller's claim) and that a forfeit above the principal is waived.
+
 **Goal.** Young exits pay exactly the discount they created and forfeit what they earned; receipts record it all.
 **Spec.** 8, 9, 10.
 **Deliverables.**
 - Receipt updates in `settle` (SPEC 7.3 says it updates the receipt; P4 left receipts to this phase).
 - Lots, forfeits, refunds through `afterRemoveLiquidityReturnDelta`, `W` accrual for aged removals: `src/libraries/ExitPricing.sol` and the `PositionLedger` extension.
-- `src/libraries/Receipts.sol`, `receiptOf`, `pendingReceipt`, `src/interfaces/IDepthReceipt.sol`.
+- Receipts in `PositionLedger` (settle, `previewReceipt`, `recordAdd`) and `ExitPricing`, `receiptOf`, `pendingReceipt`, `src/interfaces/IDepthReceipt.sol`. A separate `Receipts.sol` was not needed.
 - `src/periphery/ReceiptGatedIncentives.sol`.
 - Ghost book of young liquidity: `youngNet`, the young pointer moved at each open, the ghost walk alongside the meter, the FIFO expiry queue with `EXPIRY_PER_OPEN` and permissionless `expire(poolId, n)` (SPEC 8.1, 8.3).
 - Joint share with `cup`, refund currency conversion (SPEC 8.3). Consider adding `waived0` and `waived1` to `ExitPriced` through a SPEC 12 amendment.

@@ -15,10 +15,9 @@ src/
     BandEdges.sol                 _bandEdges, stepBound (ported), sqrt constants (SPEC 1, 2.3)
     RateCurve.sol                 Rate, fee exact-in and exact-out, dust waiver (SPEC 5.3, 6)
     Withheld.sol                  W accrual and exponential half-life decay (SPEC 5.1, 5.2)
-    EntryLog.sol                  Entry append and read (SPEC 3 step 1, SPEC 7)
-    PositionLedger.sol            Segments, lots, settlement, forfeits (SPEC 7, 8.1, 8.2)
-    ExitPricing.sol               Refund over ring records (SPEC 8.3)
-    Receipts.sol                  Receipt updates (SPEC 9)
+    EntryLog.sol                  Entry append and read, block close (SPEC 3 step 1, SPEC 7)
+    PositionLedger.sol            Segments, lots on add, settlement, receipts (SPEC 7, 8.1, 9)
+    ExitPricing.sol               Lot draw, forfeits, forfeited depth, withheld accrual; refunds from P5b (SPEC 8)
   types/
     LowtideTypes.sol              Side, PoolConfig, OpenState, BlockRecord, Entry, Segment, Lot, Receipt
   periphery/
@@ -42,7 +41,7 @@ docs/          Spec, properties, phases, testing, decisions, threat model, prior
 
 ## 2. Contract boundaries
 
-`LowtideHook` is the only contract that holds funds or state. Libraries are `internal` except `BandMeter.walk` and `PositionLedger.settle`, which are linked and reached by `delegatecall` against the hook's storage to keep its runtime code under EIP-170 (ADR-016); they hold nothing. `ReceiptGatedIncentives` is a separate contract that only reads `IDepthReceipt` and holds the sponsor's budget.
+`LowtideHook` is the only contract that holds funds or state. Libraries are `internal` except whole operations that are linked and reached by `delegatecall` against the hook's storage to keep its runtime code under EIP-170 (ADR-016): `BandMeter.walk`, `EntryLog.close`, `ExitPricing.priceExit`, and `PositionLedger.settle`, `previewReceipt`, `recordAdd` and `recordSegment`. They hold nothing. `ReceiptGatedIncentives` is a separate contract that only reads `IDepthReceipt` and holds the sponsor's budget.
 
 Dependencies, pinned by commit in `foundry.lock`: `Uniswap/v4-core`, `Uniswap/v4-periphery` (`HookMiner`), `OpenZeppelin/uniswap-hooks` v1.1.1 (`BaseHook`, `SafeCallback`), `Vectorized/solady` (`FixedPointMathLib.sqrt` for `stepBound`), `foundry-rs/forge-std`, `a16z/halmos-cheatcodes`, `Recon-Fuzz/chimera`.
 
@@ -120,7 +119,7 @@ sequenceDiagram
 
 ### 4.3 Removal
 
-A removal settles nothing it does not have to. It matches young lots first, prices them, and credits aged liquidity back to `W`.
+A removal settles nothing it does not have to. It matches young lots first, prices them, and credits aged liquidity back to `W`. A young part forfeits what it earned: the settled part from `owed`, the already-claimed rest taken from the withdrawn principal (never the LP fees, which PositionManager would reject), and the unsettled part by reducing its segments. A young part present at the block's open also adds its contribution to the forfeited depth `X`, so the block's entry divides `S` by `D - X` (SPEC 8.2).
 
 ```mermaid
 flowchart TD
@@ -129,9 +128,9 @@ flowchart TD
     B -- no --> C["match lots youngest first"]
     C --> D["young part x"]
     C --> E["aged part y"]
-    D --> F["forfeit: entries in lot lifetime, exact"]
+    D --> F["forfeit: entries in lot lifetime, exact; claimed part taken from principal"]
     D --> G["refund: ring records, counterfactual rate"]
-    F --> H["S_side += F, reduce segments"]
+    F --> H["S_side += F, reduce segments, X_side += c(x)"]
     G --> I["cap by withdrawn amount, mint, S_side += R"]
     E --> J["W += c(y) at open price"]
     E --> K{"rate > 0?"}

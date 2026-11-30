@@ -3,7 +3,7 @@ pragma solidity 0.8.26;
 
 // Storage layout. Later phases add their slot groups here, one line each, in the order they land.
 //   _configs     mapping(PoolId => PoolConfig), 3 slots per pool         SPEC 2.1, 2.3. Written once by `createPool`.
-//   _opens       mapping(PoolId => OpenState), 5 slots per pool          SPEC 3 step 6. Written by `_openBlock`.
+//   _opens       mapping(PoolId => OpenState), 6 slots per pool          SPEC 3 step 6. Written by `_openBlock`.
 //   _withheld    mapping(PoolId => WithheldState), 2 slots per pool      SPEC 5.1, 5.2. Read by `_openBlock` only.
 //   _ring        mapping(PoolId => BlockRecord[256]), 4 slots per record SPEC 3 step 6. Written while the ring is active.
 //   _youngUntil  mapping(PoolId => uint64), 1 slot per pool              SPEC 3 step 4, 8.1. Written by adds.
@@ -16,6 +16,8 @@ pragma solidity 0.8.26;
 //   _owed        mapping(ledgerId => Owed), 1 slot per position          SPEC 7.3, 7.4. Credited by settle, zeroed by claim.
 //   _currencies  mapping(PoolId => PoolCurrencies), 2 slots per pool     SPEC 7.4. Written once by `createPool`.
 //   transient    OpenZeppelin ReentrancyGuardTransient slot              SPEC 7.4, S-05. Held for the length of `claim`.
+//   _lots        mapping(ledgerId => Lot[]), 1 slot per lot              SPEC 8.1. Appended by adds, drawn by removals.
+//   _receipts    mapping(ledgerId => Receipt), 7 slots per position      SPEC 9. Cumulative, never decreasing.
 //   ledgerId is keccak256(abi.encode(poolId, positionKey)): v4 position keys are unique only within a pool.
 
 import {BaseHook} from "@openzeppelin/uniswap-hooks/src/base/BaseHook.sol";
@@ -25,7 +27,7 @@ import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
-import {BalanceDelta, BalanceDeltaLibrary} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {BalanceDelta, BalanceDeltaLibrary, toBalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {
     BeforeSwapDelta,
     BeforeSwapDeltaLibrary,
@@ -41,10 +43,12 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {Position as V4Position} from "@uniswap/v4-core/src/libraries/Position.sol";
 
+import {IDepthReceipt} from "./interfaces/IDepthReceipt.sol";
 import {ILowtide} from "./interfaces/ILowtide.sol";
 import {BandEdges} from "./libraries/BandEdges.sol";
 import {BandMeter} from "./libraries/BandMeter.sol";
 import {EntryLog} from "./libraries/EntryLog.sol";
+import {ExitPricing} from "./libraries/ExitPricing.sol";
 import {PositionLedger} from "./libraries/PositionLedger.sol";
 import {RateCurve} from "./libraries/RateCurve.sol";
 import {Withheld as WithheldLib} from "./libraries/Withheld.sol";
@@ -57,6 +61,7 @@ import {
     FLAG_EXACT_BID,
     FLAG_PROVEN_BID,
     LedgerCursor,
+    Lot,
     MAX_BAND_BPS,
     MAX_HALF_LIFE_BLOCKS,
     MAX_MAX_RATE_PIPS,
@@ -74,9 +79,11 @@ import {
     PoolCurrencies,
     PositionMeta,
     RING_SIZE,
+    Receipt,
     Segment,
     Side,
-    WithheldState
+    WithheldState,
+    YoungPart
 } from "./types/LowtideTypes.sol";
 
 /// @title LowtideHook
@@ -86,7 +93,7 @@ import {
 ///      (SPEC 4, 5). Swaps on a short side pay the surcharge through return deltas into ERC-6909 claims (SPEC 6);
 ///      each closed block becomes an entry that positions present at its open settle and claim (SPEC 7). Exit pricing
 ///      and receipts arrive in Phase 5 behind the same entrypoints.
-contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILowtide {
+contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILowtide, IDepthReceipt {
     using StateLibrary for IPoolManager;
     using TransientStateLibrary for IPoolManager;
     using CurrencyLibrary for Currency;
@@ -162,6 +169,12 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
 
     /// @notice Each registered pool's currencies, recorded at `createPool`, which claims pay out in.
     mapping(PoolId poolId => PoolCurrencies currencies) internal _currencies;
+
+    /// @notice Each position's lots, one per block with an add, oldest first (SPEC 8.1).
+    mapping(bytes32 ledgerId => Lot[] lots) internal _lots;
+
+    /// @notice Each position's receipt (SPEC 9).
+    mapping(bytes32 ledgerId => Receipt receipt) internal _receipts;
 
     /// @notice What each position is owed and can claim, per currency (SPEC 7.3, 7.4).
     mapping(bytes32 ledgerId => Owed owed) internal _owed;
@@ -267,6 +280,34 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     /// @inheritdoc ILowtide
     function entryAt(PoolId poolId, uint256 index) external view returns (Entry memory) {
         return _entries[poolId][index];
+    }
+
+    /// @inheritdoc IDepthReceipt
+    function receiptOf(PoolId poolId, bytes32 positionKey) external view returns (Receipt memory) {
+        return _receipts[_ledgerId(poolId, positionKey)];
+    }
+
+    /// @inheritdoc IDepthReceipt
+    /// @dev SPEC 9: the settled receipt plus what `settle` would credit over the next `maxEntries` entries, through
+    ///      `PositionLedger.previewReceipt`, which changes nothing.
+    function pendingReceipt(PoolId poolId, bytes32 positionKey, uint256 maxEntries)
+        external
+        view
+        returns (Receipt memory r)
+    {
+        bytes32 id = _ledgerId(poolId, positionKey);
+        PositionMeta storage meta = _positions[id];
+        if (meta.sender == address(0)) return _receipts[id];
+        r = PositionLedger.previewReceipt(
+            _entries[poolId],
+            _segments[id],
+            _cursors[id],
+            _receipts[id],
+            maxEntries,
+            meta.tickLower,
+            meta.tickUpper,
+            _configs[poolId].bandBps
+        );
     }
 
     /// @inheritdoc ILowtide
@@ -400,6 +441,7 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
         bytes calldata
     ) internal override returns (bytes4, BalanceDelta) {
         PoolId poolId = _recordLiquidity(sender, key, params);
+        _recordAdd(poolId, sender, params);
         // block.number < 2^48 on every chain this hook targets (the bound `_storeOpen` states), and
         // minStayBlocks <= 256, so the sum is far below 2^64.
         // forge-lint: disable-next-line(unsafe-typecast)
@@ -434,12 +476,17 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
         address sender,
         PoolKey calldata key,
         ModifyLiquidityParams calldata params,
-        BalanceDelta,
-        BalanceDelta,
+        BalanceDelta delta,
+        BalanceDelta feesAccrued,
         bytes calldata
     ) internal override returns (bytes4, BalanceDelta) {
+        BalanceDelta taken = BalanceDeltaLibrary.ZERO_DELTA;
+        // A removal of zero (a fee collection) prices nothing; it still records an unchanged segment, which is a no-op.
+        // The take is capped by the principal, the delta less the LP fees it carries: PositionManager rejects a removal
+        // whose principal goes negative (`SlippageCheck.validateMinOut`), so a take from the fees would revert (D-07).
+        if (params.liquidityDelta < 0) taken = _priceExit(sender, key, params, delta - feesAccrued);
         _recordLiquidity(sender, key, params);
-        return (this.afterRemoveLiquidity.selector, BalanceDeltaLibrary.ZERO_DELTA);
+        return (this.afterRemoveLiquidity.selector, taken);
     }
 
     /// @notice Runs the open before a swap, so every swap in the block is priced at the open's rate (R-03), and
@@ -590,7 +637,9 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
             pricedBid: bid.priced,
             pricedAsk: ask.priced,
             surchargeBid: carryBid,
-            surchargeAsk: carryAsk
+            surchargeAsk: carryAsk,
+            forfeitedBid: 0,
+            forfeitedAsk: 0
         });
         if (ringActive) {
             // The ring index of block b is b % RING_SIZE (SPEC 3 step 6); nothing here is randomness.
@@ -805,8 +854,9 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     }
 
     /// @notice Closes the previous open block: turns each priced side's surcharge into an entry rate, or carries it.
-    /// @dev SPEC 3 step 1. For a side with `S > 0`: when its depth is exact and nonzero, `w = floor(S * 2^96 / D)`
-    ///      (`EntryLog.entryRate`); otherwise `S` carries into the new block. A `w` that floors to zero leaves `S` as
+    /// @dev SPEC 3 step 1. For a side with `S > 0`: when its depth is exact and exceeds the forfeited depth `X`,
+    ///      `w = floor(S * 2^96 / (D - X))` (`EntryLog.entryRate`); otherwise `S` carries into the new block. A block
+    ///      with no surcharge closes to nothing, so the library call is skipped. A `w` that floors to zero leaves `S` as
     ///      dust (SPEC 7.5). When either `w` is nonzero the entry is appended, `EntryAppended` emitted, and its index
     ///      written into the block's ring record when one exists. Entry counts stay below `2^40`, the width of
     ///      `BlockRecord.entryIndex`, on any realistic chain.
@@ -815,33 +865,8 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     /// @return carryAsk Ask surcharge carried into the new block, in token1.
     function _closeBlock(PoolId poolId) internal returns (uint128 carryBid, uint128 carryAsk) {
         OpenState storage prev = _opens[poolId];
-        uint256 q = prev.blockNumber;
-        (uint256 sBid, uint256 sAsk) = (prev.surchargeBid, prev.surchargeAsk);
-        if (sBid == 0 && sAsk == 0) return (0, 0);
-        uint8 flags = prev.flags;
-        uint256 wBid;
-        uint256 wAsk;
-        if (sBid != 0) {
-            if (flags & FLAG_EXACT_BID != 0 && prev.depthBid != 0) {
-                wBid = EntryLog.entryRate(sBid, prev.depthBid);
-            } else {
-                carryBid = uint128(sBid);
-            }
-        }
-        if (sAsk != 0) {
-            if (flags & FLAG_EXACT_ASK != 0 && prev.depthAsk != 0) {
-                wAsk = EntryLog.entryRate(sAsk, prev.depthAsk);
-            } else {
-                carryAsk = uint128(sAsk);
-            }
-        }
-        if (wBid == 0 && wAsk == 0) return (carryBid, carryAsk);
-        uint256 index = EntryLog.append(_entries[poolId], q, prev.sqrtPriceX96, wBid, wAsk);
-        emit EntryAppended(poolId, index, q, wBid, wAsk);
-        // forge-lint: disable-next-line(weak-prng)
-        BlockRecord storage rec = _ring[poolId][q % RING_SIZE];
-        // forge-lint: disable-next-line(unsafe-typecast)
-        if (rec.blockNumber == q) rec.entryIndex = uint40(index);
+        if (prev.surchargeBid == 0 && prev.surchargeAsk == 0) return (0, 0);
+        (carryBid, carryAsk) = EntryLog.close(poolId, prev, _entries[poolId], _ring[poolId]);
     }
 
     /// @notice Records a position on its first add and its new liquidity as a segment after every change.
@@ -868,20 +893,7 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
             // forge-lint: disable-next-line(unsafe-typecast)
             _cursors[id].nextEntry = uint64(_entries[poolId].length);
         }
-        uint128 liquidity = poolManager.getPositionLiquidity(poolId, positionKey);
-        Segment[] storage segs = _segments[id];
-        uint256 n = segs.length;
-        if (n != 0) {
-            Segment storage last = segs[n - 1];
-            if (last.liquidity == liquidity) return poolId;
-            if (last.fromBlock == block.number) {
-                last.liquidity = liquidity;
-                return poolId;
-            }
-        }
-        // block.number < 2^48 on every chain this hook targets (the bound `_storeOpen` states).
-        // forge-lint: disable-next-line(unsafe-typecast)
-        segs.push(Segment({fromBlock: uint48(block.number), liquidity: liquidity}));
+        PositionLedger.recordSegment(_segments[id], poolManager.getPositionLiquidity(poolId, positionKey));
     }
 
     /// @notice Credits a position with its earnings from up to `maxEntries` entries past its cursor.
@@ -905,21 +917,16 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
         PositionLedger.Page memory page = PositionLedger.settle(
             _entries[poolId],
             _segments[id],
-            cursor.nextEntry,
-            cursor.firstSegment,
+            cursor,
+            _owed[id],
+            _receipts[id],
             maxEntries,
             meta.tickLower,
             meta.tickUpper,
             _configs[poolId].bandBps
         );
         if (page.toIndex == page.fromIndex) return (0, 0);
-        // Both are indices into arrays that grow at most once per block, so both stay below 2^48 < 2^64.
-        // forge-lint: disable-next-line(unsafe-typecast)
-        (cursor.nextEntry, cursor.firstSegment) = (uint64(page.toIndex), uint64(page.firstSegment));
         (earned0, earned1) = (page.earned0, page.earned1);
-        Owed storage owed = _owed[id];
-        owed.owed0 = _saturatingAdd(owed.owed0, earned0);
-        owed.owed1 = _saturatingAdd(owed.owed1, earned1);
         emit Settled(poolId, positionKey, page.fromIndex, page.toIndex, earned0, earned1);
     }
 
@@ -941,6 +948,87 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
         // External calls into the PoolManager only: burn credits the hook's delta by `amount`, take debits it.
         poolManager.burn(address(this), currency.toId(), amount);
         poolManager.take(currency, to, amount);
+    }
+
+    /// @notice Records an add: a new lot, or more liquidity in this block's lot, and the receipt fields it moves.
+    /// @dev SPEC 8.1 and 9 through `PositionLedger.recordAdd`.
+    /// @param poolId The pool.
+    /// @param sender The modifyLiquidity `sender`.
+    /// @param params The add; `liquidityDelta > 0`.
+    function _recordAdd(PoolId poolId, address sender, ModifyLiquidityParams calldata params) internal {
+        bytes32 id = _ledgerId(
+            poolId, V4Position.calculatePositionKey(sender, params.tickLower, params.tickUpper, params.salt)
+        );
+        OpenState storage open = _opens[poolId];
+        // The PoolManager calls afterAddLiquidity only for liquidityDelta > 0, and a v4 liquidity delta fits int128.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint128 added = uint128(uint256(params.liquidityDelta));
+        PositionLedger.recordAdd(
+            _lots[id],
+            _receipts[id],
+            added,
+            open.rateBid,
+            open.rateAsk,
+            params.tickLower,
+            params.tickUpper,
+            open.sqrtPriceX96,
+            _configs[poolId].bandBps
+        );
+    }
+
+    /// @notice Prices a removal through `ExitPricing.priceExit` and returns what it takes from the withdrawal.
+    /// @dev SPEC 8.1, 8.2, 8.5: young lots first; the young part forfeits what it earned (an already-claimed forfeit
+    ///      taken from the withdrawal), the aged part credits `W`. The taken amounts are already minted to the hook, so
+    ///      returning them as the hook's delta leaves the hook with no open delta.
+    /// @param sender The modifyLiquidity `sender`.
+    /// @param key The pool key.
+    /// @param params The removal; `liquidityDelta < 0`.
+    /// @param principal What the removal withdraws per currency, LP fees excluded: the most it can take.
+    /// @return taken The hook's delta: amounts taken from the withdrawal.
+    function _priceExit(
+        address sender,
+        PoolKey calldata key,
+        ModifyLiquidityParams calldata params,
+        BalanceDelta principal
+    ) internal returns (BalanceDelta taken) {
+        PoolId poolId = key.toId();
+        bytes32 positionKey =
+            V4Position.calculatePositionKey(sender, params.tickLower, params.tickUpper, params.salt);
+        bytes32 id = _ledgerId(poolId, positionKey);
+        PoolConfig storage cfg = _configs[poolId];
+        // A v4 liquidity delta fits int128, so its negation fits uint128.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint128 removed = uint128(uint256(-params.liquidityDelta));
+        ExitPricing.ExitArgs memory a = ExitPricing.ExitArgs({
+            manager: poolManager,
+            poolId: poolId,
+            positionKey: positionKey,
+            currency0: key.currency0,
+            currency1: key.currency1,
+            tickLower: params.tickLower,
+            tickUpper: params.tickUpper,
+            removed: removed,
+            withdrawn0: principal.amount0(),
+            withdrawn1: principal.amount1(),
+            bandBps: cfg.bandBps,
+            minStay: cfg.minStayBlocks,
+            halfLife: cfg.halfLifeBlocks
+        });
+        (uint256 take0, uint256 take1) = ExitPricing.priceExit(
+            a,
+            _lots[id],
+            _receipts[id],
+            _owed[id],
+            _cursors[id],
+            _segments[id],
+            _entries[poolId],
+            _ring[poolId],
+            _opens[poolId],
+            _withheld[poolId]
+        );
+        // Each take is at most the withdrawn amount in its currency, a positive int128, so the casts are safe.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        taken = toBalanceDelta(int128(int256(take0)), int128(int256(take1)));
     }
 
     /// @notice The key of a position in the hook's ledger: its pool and its v4 position key (SPEC 7.3).

@@ -4,28 +4,35 @@ pragma solidity 0.8.26;
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 
-import {Entry, RATE_SCALE, Segment} from "../types/LowtideTypes.sol";
+import {Entry, LedgerCursor, Lot, Owed, RATE_SCALE, Receipt, Segment} from "../types/LowtideTypes.sol";
 import {BandEdges} from "./BandEdges.sol";
 import {BandMeter} from "./BandMeter.sol";
 
 /// @title PositionLedger
-/// @notice A position's earnings from the pool's entries, resolved against its liquidity segments (SPEC 7.1 to 7.3).
-/// @dev Pure bookkeeping over storage the hook owns; it never touches the PoolManager. `settle` is `external`, so this is
-///      a linked library: the hook `delegatecall`s it against its own storage, which keeps the per-entry loop, band
-///      edges and closed forms out of the hook's runtime code (EIP-170, ADR-016). `earning` stays internal.
+/// @notice A position's earnings from the pool's entries, resolved against its liquidity segments, its lots and its
+///         receipt (SPEC 7.1 to 7.3, 8.1, 9).
+/// @dev Bookkeeping over storage the hook owns; it never touches the PoolManager. Its `external` functions make this
+///      a linked library: the hook `delegatecall`s it against its own storage, which keeps the loops out of the hook's
+///      runtime code (EIP-170, ADR-016). `earning` stays internal.
 library PositionLedger {
-    /// @notice What one call to `settle` did.
+    /// @notice What one settlement pass did.
     /// @param fromIndex First entry processed.
     /// @param toIndex Entry index the cursor advances to, exclusive.
-    /// @param firstSegment Index of the first segment still live after the call.
+    /// @param firstSegment Index of the first segment still live after the pass.
     /// @param earned0 Earnings credited, in token0.
     /// @param earned1 Earnings credited, in token1.
+    /// @param entriesPresent Entries in which the position had a nonzero contribution (SPEC 9).
+    /// @param suppliedBid Bid contributions over entries with `w_bid > 0`, in token0 (SPEC 9).
+    /// @param suppliedAsk Ask contributions over entries with `w_ask > 0`, in token1 (SPEC 9).
     struct Page {
         uint256 fromIndex;
         uint256 toIndex;
         uint256 firstSegment;
         uint256 earned0;
         uint256 earned1;
+        uint256 entriesPresent;
+        uint256 suppliedBid;
+        uint256 suppliedAsk;
     }
 
     /// @notice A position's earning from one side of one entry: `floor(c * w / RATE_SCALE)`.
@@ -39,16 +46,16 @@ library PositionLedger {
         return FullMath.mulDiv(contribution, w, RATE_SCALE);
     }
 
-    /// @notice Credits a position with its earnings from up to `maxEntries` entries from `nextEntry`.
-    /// @dev SPEC 7.2 and 7.3. For an entry at block `q`, the position's liquidity at the open of `q` is its last segment
-    ///      with `fromBlock < q`, so liquidity that arrived in `q` earns nothing from `q` (D-03). Segments the cursor has
-    ///      passed are deleted; the one still live for later entries is kept. Each entry is processed exactly once and
-    ///      in order, so the result never depends on page size (D-06). The loop is bounded by `maxEntries` and the
-    ///      inner one by the position's segments.
+    /// @notice Credits a position with its earnings from up to `maxEntries` entries past its cursor: advances the
+    ///         cursor, credits `owed` and the receipt, and deletes the segments the cursor has passed.
+    /// @dev SPEC 7.2, 7.3 and 9 through `_walk`; the segment still live for later entries is kept. Each entry is
+    ///      processed exactly once and in order, so the result never depends on page size (D-06). `owed` and the
+    ///      receipt saturate rather than revert (SPEC 7.3).
     /// @param entries The pool's entries.
     /// @param segments The position's segments.
-    /// @param nextEntry The position's cursor.
-    /// @param firstSegment The position's first live segment.
+    /// @param cursor The position's cursor.
+    /// @param owed The position's owed amounts.
+    /// @param receipt The position's receipt.
     /// @param maxEntries Most entries to process.
     /// @param tickLower The position's lower tick.
     /// @param tickUpper The position's upper tick.
@@ -57,13 +64,158 @@ library PositionLedger {
     function settle(
         Entry[] storage entries,
         Segment[] storage segments,
+        LedgerCursor storage cursor,
+        Owed storage owed,
+        Receipt storage receipt,
+        uint256 maxEntries,
+        int24 tickLower,
+        int24 tickUpper,
+        uint16 bandBps
+    ) external returns (Page memory page) {
+        uint256 first = cursor.firstSegment;
+        page = _walk(entries, segments, cursor.nextEntry, first, maxEntries, tickLower, tickUpper, bandBps);
+        if (page.toIndex == page.fromIndex) return page;
+        // Bounded by the segments the walk passed.
+        for (uint256 i = first; i < page.firstSegment; i++) {
+            delete segments[i];
+        }
+        // Both are indices into arrays that grow at most once per block, so both stay below 2^48 < 2^64.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        (cursor.nextEntry, cursor.firstSegment) = (uint64(page.toIndex), uint64(page.firstSegment));
+        owed.owed0 = _saturatingAdd(owed.owed0, page.earned0);
+        owed.owed1 = _saturatingAdd(owed.owed1, page.earned1);
+        _addPage(receipt, page);
+    }
+
+    /// @notice A position's receipt with up to `maxEntries` unsettled entries applied, without changing anything
+    ///         (SPEC 9, `pendingReceipt`).
+    /// @param entries The pool's entries.
+    /// @param segments The position's segments.
+    /// @param cursor The position's cursor.
+    /// @param receipt The position's settled receipt.
+    /// @param maxEntries Most entries to include.
+    /// @param tickLower The position's lower tick.
+    /// @param tickUpper The position's upper tick.
+    /// @param bandBps The pool's band half-width, in basis points.
+    /// @return r The receipt with those entries applied.
+    function previewReceipt(
+        Entry[] storage entries,
+        Segment[] storage segments,
+        LedgerCursor storage cursor,
+        Receipt storage receipt,
+        uint256 maxEntries,
+        int24 tickLower,
+        int24 tickUpper,
+        uint16 bandBps
+    ) external view returns (Receipt memory r) {
+        r = receipt;
+        if (cursor.nextEntry >= entries.length) return r;
+        _applyPage(
+            r,
+            _walk(
+                entries,
+                segments,
+                cursor.nextEntry,
+                cursor.firstSegment,
+                maxEntries,
+                tickLower,
+                tickUpper,
+                bandBps
+            )
+        );
+    }
+
+    /// @notice Records an add: a new lot, or more liquidity in this block's lot, and the receipt fields it moves.
+    /// @dev SPEC 8.1 and 9. Adds to one position in one block merge into one lot. While a side's rate is positive the
+    ///      added liquidity's contribution at the open price counts toward `addedInShortfall` on that side.
+    /// @param lots The position's lots.
+    /// @param r The position's receipt.
+    /// @param added The liquidity added.
+    /// @param rateBid The block's bid rate, in pips.
+    /// @param rateAsk The block's ask rate, in pips.
+    /// @param tickLower The position's lower tick.
+    /// @param tickUpper The position's upper tick.
+    /// @param sqrtPriceX96 The block's open price, as sqrtPriceX96.
+    /// @param bandBps The pool's band half-width, in basis points.
+    function recordAdd(
+        Lot[] storage lots,
+        Receipt storage r,
+        uint128 added,
+        uint256 rateBid,
+        uint256 rateAsk,
+        int24 tickLower,
+        int24 tickUpper,
+        uint160 sqrtPriceX96,
+        uint16 bandBps
+    ) external {
+        uint256 n = lots.length;
+        // block.number < 2^48 on every chain this hook targets, so it fits uint48 and uint64.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        if (n != 0 && lots[n - 1].addBlock == block.number) lots[n - 1].liquidity += added;
+        // forge-lint: disable-next-line(unsafe-typecast)
+        else lots.push(Lot({addBlock: uint48(block.number), liquidity: added}));
+        // forge-lint: disable-next-line(unsafe-typecast)
+        if (r.firstBlock == 0) r.firstBlock = uint64(block.number);
+        // forge-lint: disable-next-line(unsafe-typecast)
+        r.lastChangeBlock = uint64(block.number);
+        if (rateBid == 0 && rateAsk == 0) return;
+        (uint160 eBid, uint160 eAsk) = BandEdges._bandEdges(sqrtPriceX96, bandBps);
+        uint160 sl = TickMath.getSqrtPriceAtTick(tickLower);
+        uint160 su = TickMath.getSqrtPriceAtTick(tickUpper);
+        // Each contribution rounds down once (SPEC 13, "Contribution"), so the receipt never overstates what was added.
+        if (rateBid != 0) {
+            uint256 c = BandMeter.contributionAt(added, sl, su, sqrtPriceX96, eBid);
+            r.addedInShortfallBid = _saturatingAdd(r.addedInShortfallBid, c);
+        }
+        if (rateAsk != 0) {
+            uint256 c = BandMeter.contributionAt(added, sl, su, sqrtPriceX96, eAsk);
+            r.addedInShortfallAsk = _saturatingAdd(r.addedInShortfallAsk, c);
+        }
+    }
+
+    /// @notice Records a position's liquidity after a change as a segment (SPEC 7.2).
+    /// @dev A change in the block of the last segment overwrites it; an unchanged liquidity (a fee collection) appends
+    ///      nothing. Never settles, so liquidity changes never wait for settlement (D-07).
+    /// @param segments The position's segments.
+    /// @param liquidity The position's liquidity after the change, read from the PoolManager.
+    function recordSegment(Segment[] storage segments, uint128 liquidity) external {
+        uint256 n = segments.length;
+        if (n != 0) {
+            Segment storage last = segments[n - 1];
+            if (last.liquidity == liquidity) return;
+            if (last.fromBlock == block.number) {
+                last.liquidity = liquidity;
+                return;
+            }
+        }
+        // block.number < 2^48 on every chain this hook targets (the bound `_storeOpen` states).
+        // forge-lint: disable-next-line(unsafe-typecast)
+        segments.push(Segment({fromBlock: uint48(block.number), liquidity: liquidity}));
+    }
+
+    /// @notice The settlement loop: earnings and receipt counters from up to `maxEntries` entries, without writes.
+    /// @dev SPEC 7.1, 7.2, 9. For an entry at block `q`, the position's liquidity at the open of `q` is its last segment
+    ///      with `fromBlock < q`, so liquidity that arrived in `q` earns nothing from `q` (D-03). Bounded by
+    ///      `maxEntries` and, inside, by the position's segments.
+    /// @param entries The pool's entries.
+    /// @param segments The position's segments.
+    /// @param nextEntry The position's cursor.
+    /// @param firstSegment The position's first live segment.
+    /// @param maxEntries Most entries to process.
+    /// @param tickLower The position's lower tick.
+    /// @param tickUpper The position's upper tick.
+    /// @param bandBps The pool's band half-width, in basis points.
+    /// @return page What the entries credit.
+    function _walk(
+        Entry[] storage entries,
+        Segment[] storage segments,
         uint256 nextEntry,
         uint256 firstSegment,
         uint256 maxEntries,
         int24 tickLower,
         int24 tickUpper,
         uint16 bandBps
-    ) external returns (Page memory page) {
+    ) private view returns (Page memory page) {
         page.fromIndex = nextEntry;
         uint256 end = entries.length;
         if (maxEntries < end - nextEntry) end = nextEntry + maxEntries;
@@ -74,26 +226,74 @@ library PositionLedger {
         for (uint256 i = nextEntry; i < end; i++) {
             // One copy of the entry's three slots, every field of which the iteration reads.
             Entry memory e = entries[i];
-            uint48 q = e.blockNumber;
             // Bounded by the position's segments: each is passed once.
-            while (seg + 1 < count && segments[seg + 1].fromBlock < q) {
-                delete segments[seg];
+            while (seg + 1 < count && segments[seg + 1].fromBlock < e.blockNumber) {
                 seg++;
             }
-            if (seg >= count || segments[seg].fromBlock >= q) continue;
+            if (seg >= count || segments[seg].fromBlock >= e.blockNumber) continue;
             uint128 liquidity = segments[seg].liquidity;
             if (liquidity == 0) continue;
             (uint160 eBid, uint160 eAsk) = BandEdges._bandEdges(e.sqrtPriceX96, bandBps);
+            bool present;
             if (e.wBid != 0) {
                 uint256 c = BandMeter.contributionAt(liquidity, sqrtLower, sqrtUpper, e.sqrtPriceX96, eBid);
                 page.earned0 += earning(c, e.wBid);
+                page.suppliedBid += c;
+                present = present || c != 0;
             }
             if (e.wAsk != 0) {
                 uint256 c = BandMeter.contributionAt(liquidity, sqrtLower, sqrtUpper, e.sqrtPriceX96, eAsk);
                 page.earned1 += earning(c, e.wAsk);
+                page.suppliedAsk += c;
+                present = present || c != 0;
             }
+            if (present) page.entriesPresent++;
         }
         page.toIndex = end;
         page.firstSegment = seg;
+    }
+
+    /// @notice Adds a settlement page's earnings and supply to a receipt (SPEC 9), saturating.
+    /// @param r The receipt.
+    /// @param page The page.
+    function _applyPage(Receipt memory r, Page memory page) private pure {
+        uint256 present = uint256(r.entriesPresent) + page.entriesPresent;
+        // Saturated at 2^32 - 1, so the cast is safe.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        r.entriesPresent = uint32(present > type(uint32).max ? type(uint32).max : present);
+        r.earned0 = _saturatingAdd(r.earned0, page.earned0);
+        r.earned1 = _saturatingAdd(r.earned1, page.earned1);
+        r.suppliedBid = _saturatingAdd(r.suppliedBid, page.suppliedBid);
+        r.suppliedAsk = _saturatingAdd(r.suppliedAsk, page.suppliedAsk);
+    }
+
+    /// @notice Adds a settled page to the stored receipt, touching only the three slots it changes.
+    /// @dev SPEC 9, the same saturating sums as `_applyPage`, written in place so the receipt's other four slots are
+    ///      never loaded (E-01: every sum only grows).
+    /// @param receipt The position's receipt.
+    /// @param page The settled page.
+    function _addPage(Receipt storage receipt, Page memory page) private {
+        uint256 present = uint256(receipt.entriesPresent) + page.entriesPresent;
+        // Saturated at 2^32 - 1, so the cast is safe.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        receipt.entriesPresent = uint32(present > type(uint32).max ? type(uint32).max : present);
+        (receipt.earned0, receipt.earned1) =
+        (_saturatingAdd(receipt.earned0, page.earned0), _saturatingAdd(receipt.earned1, page.earned1));
+        (receipt.suppliedBid, receipt.suppliedAsk) =
+        (
+            _saturatingAdd(receipt.suppliedBid, page.suppliedBid),
+            _saturatingAdd(receipt.suppliedAsk, page.suppliedAsk)
+        );
+    }
+
+    /// @notice `min(a + b, 2^128 - 1)` as a `uint128`.
+    /// @param a A stored sum.
+    /// @param b An amount.
+    /// @return The saturated sum.
+    function _saturatingAdd(uint128 a, uint256 b) internal pure returns (uint128) {
+        uint256 sum = uint256(a) + b;
+        // Capped at 2^128 - 1 first, so the cast is safe.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return uint128(sum > type(uint128).max ? type(uint128).max : sum);
     }
 }

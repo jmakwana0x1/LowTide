@@ -99,7 +99,7 @@ uint8 constant FLAG_PROVEN_ASK = 8;
 uint40 constant NO_ENTRY = type(uint40).max;
 
 /// @notice The measurement and prices of a pool's current block, written once by `_openBlock` (SPEC 3 step 6).
-/// @dev Five slots. Slot 0 holds everything a later swap in the block reads (`blockNumber`, both rates), so the
+/// @dev Six slots. Slot 0 holds everything a later swap in the block reads (`blockNumber`, both rates), so the
 ///      swap path after the open costs one warm read. Depths fit in `uint128` because the meter's replayed input
 ///      is at most `2^128 - 1` (`BandMeter.UNBOUNDED_IN`). Priced depth is stored saturated at `2^128 - 1`;
 ///      every target is below `2^128`, so saturation never changes a rate.
@@ -114,6 +114,9 @@ uint40 constant NO_ENTRY = type(uint40).max;
 /// @param pricedAsk `P_ask(b) = D_ask + W_ask`, in token1, saturated.
 /// @param surchargeBid `S_bid(b)`, surcharge collected this block, in token0. Written from Phase 3.
 /// @param surchargeAsk `S_ask(b)`, surcharge collected this block, in token1. Written from Phase 3.
+/// @param forfeitedBid `X_bid(b)`, the bid contributions of young parts removed this block that were present at its
+///        open, in token0 (SPEC 8.2). Block `b`'s bid entry rate divides by `D_bid - X_bid`.
+/// @param forfeitedAsk `X_ask(b)`, the same on the ask side, in token1.
 struct OpenState {
     uint48 blockNumber;
     uint24 rateBid;
@@ -126,6 +129,8 @@ struct OpenState {
     uint128 pricedAsk;
     uint128 surchargeBid;
     uint128 surchargeAsk;
+    uint128 forfeitedBid;
+    uint128 forfeitedAsk;
 }
 
 /// @notice The ring record of one block, kept while young lots exist, for exit pricing (SPEC 3 step 6, 8.3).
@@ -224,4 +229,58 @@ struct LedgerCursor {
 struct PoolCurrencies {
     Currency currency0;
     Currency currency1;
+}
+
+/// @notice Liquidity added to a position in one block (SPEC 1 "Lot", 8.1).
+/// @dev One slot. A lot is young while `block.number - addBlock < minStayBlocks`; adds to one position in one block
+///      merge into one lot, which keeps a stable index.
+/// @param addBlock Block of the add, in blocks.
+/// @param liquidity Liquidity still held from this add, in liquidity units.
+struct Lot {
+    uint48 addBlock;
+    uint128 liquidity;
+}
+
+/// @notice A young part of a removal: an amount drawn from one lot (SPEC 8.1).
+/// @param addBlock The lot's add block, in blocks.
+/// @param liquidity The amount drawn, in liquidity units.
+struct YoungPart {
+    uint48 addBlock;
+    uint128 liquidity;
+}
+
+/// @notice A position's cumulative record of what it supplied, earned, withdrew and refunded (SPEC 9).
+/// @dev Seven slots. Every field is cumulative and never decreases (E-01); `earned` is gross, so net earnings are
+///      `earned - forfeited`.
+/// @param firstBlock Block of the position's first add.
+/// @param lastChangeBlock Block of its latest liquidity change.
+/// @param entriesPresent Entries in which it had a nonzero contribution.
+/// @param earned0 Settled earnings in token0, gross.
+/// @param earned1 Settled earnings in token1, gross.
+/// @param suppliedBid Sum of its bid contributions over entries with `w_bid > 0`, in token0.
+/// @param suppliedAsk Sum of its ask contributions over entries with `w_ask > 0`, in token1.
+/// @param addedInShortfallBid Bid contribution of liquidity it added while `r_bid > 0`, in token0.
+/// @param addedInShortfallAsk Ask contribution of liquidity it added while `r_ask > 0`, in token1.
+/// @param withdrawnInShortfallBid Bid contribution of aged liquidity it removed while `r_bid > 0`, in token0.
+/// @param withdrawnInShortfallAsk Ask contribution of aged liquidity it removed while `r_ask > 0`, in token1.
+/// @param refunded0 Refunds it paid, in token0.
+/// @param refunded1 Refunds it paid, in token1.
+/// @param forfeited0 Earnings it forfeited, in token0.
+/// @param forfeited1 Earnings it forfeited, in token1.
+struct Receipt {
+    uint64 firstBlock;
+    uint64 lastChangeBlock;
+    uint32 entriesPresent;
+    uint128 earned0;
+    uint128 earned1;
+    uint128 suppliedBid;
+    uint128 suppliedAsk;
+    uint128 addedInShortfallBid;
+    uint128 addedInShortfallAsk;
+    uint128 withdrawnInShortfallBid;
+    uint128 withdrawnInShortfallAsk;
+    uint128 refunded0;
+    uint128 refunded1;
+    uint128 forfeited0;
+    uint128 forfeited1;
 }

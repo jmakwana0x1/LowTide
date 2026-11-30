@@ -17,10 +17,10 @@ contract LowtideInvariants is Test {
     /// @notice The handler that owns the pool, the book and the traders.
     LowtideHandler internal handler;
 
-    /// @notice Deploys the handler and targets its eight actions.
+    /// @notice Deploys the handler and targets its nine actions.
     function setUp() public {
         handler = new LowtideHandler();
-        bytes4[] memory selectors = new bytes4[](8);
+        bytes4[] memory selectors = new bytes4[](9);
         selectors[0] = LowtideHandler.swapExactIn.selector;
         selectors[1] = LowtideHandler.swapExactOut.selector;
         selectors[2] = LowtideHandler.addPosition.selector;
@@ -29,6 +29,7 @@ contract LowtideInvariants is Test {
         selectors[5] = LowtideHandler.jit.selector;
         selectors[6] = LowtideHandler.settler.selector;
         selectors[7] = LowtideHandler.claimer.selector;
+        selectors[8] = LowtideHandler.agedWithdrawer.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
         targetContract(address(handler));
     }
@@ -53,19 +54,23 @@ contract LowtideInvariants is Test {
         assertEq(handler.ghost_volumeMismatches(), 0, "C-03: ring V differs from the net input");
         assertEq(
             manager.balanceOf(hook, c0.toId()),
-            handler.ghost_fees0() - handler.ghost_claimed0(),
-            "C-03: token0 claims != fees - claimed"
+            handler.ghost_fees0() + handler.ghost_taken0() - handler.ghost_claimed0(),
+            "C-03: token0 claims != fees + taken - claimed"
         );
         assertEq(
             manager.balanceOf(hook, c1.toId()),
-            handler.ghost_fees1() - handler.ghost_claimed1(),
-            "C-03: token1 claims != fees - claimed"
+            handler.ghost_fees1() + handler.ghost_taken1() - handler.ghost_claimed1(),
+            "C-03: token1 claims != fees + taken - claimed"
         );
         assertEq(
-            handler.ghost_closedS0() + handler.ghost_lastS0(), handler.ghost_fees0(), "C-03: S_bid != fees"
+            handler.ghost_closedS0() + handler.ghost_lastS0(),
+            handler.ghost_fees0() + handler.ghost_pot0(),
+            "C-03: S_bid != fees + forfeits"
         );
         assertEq(
-            handler.ghost_closedS1() + handler.ghost_lastS1(), handler.ghost_fees1(), "C-03: S_ask != fees"
+            handler.ghost_closedS1() + handler.ghost_lastS1(),
+            handler.ghost_fees1() + handler.ghost_pot1(),
+            "C-03: S_ask != fees + forfeits"
         );
     }
 
@@ -85,12 +90,12 @@ contract LowtideInvariants is Test {
         (uint256 o0, uint256 o1) = handler.owedTotals();
         (uint256 s0, uint256 s1) = handler.openSurcharge();
         assertGe(
-            handler.ghost_fees0(),
+            handler.ghost_fees0() + handler.ghost_taken0(),
             handler.ghost_claimed0() + o0 + s0,
             "D-01: token0 paid out more than collected"
         );
         assertGe(
-            handler.ghost_fees1(),
+            handler.ghost_fees1() + handler.ghost_taken1(),
             handler.ghost_claimed1() + o1 + s1,
             "D-01: token1 paid out more than collected"
         );
@@ -123,7 +128,39 @@ contract LowtideInvariants is Test {
 
     /// @notice Property D-07: every add and removal succeeded, whatever entries were left unsettled.
     function invariant_D07_changesNeverWait() public view {
-        assertEq(handler.ghost_lpFailures(), 0, "D-07: a liquidity change reverted");
+        assertEq(
+            handler.ghost_lpFailures(),
+            0,
+            string.concat("D-07: a liquidity change reverted: ", vm.toString(handler.ghost_lastLpRevert()))
+        );
+    }
+
+    /// @notice Property X-03: removing liquidity older than `k` blocks never forfeits and never has anything taken.
+    function invariant_X03_agedExitsFree() public view {
+        assertEq(handler.ghost_agedCharges(), 0, "X-03: an aged exit paid");
+    }
+
+    /// @notice Property X-04: `owed` never goes negative: for every position, what it is owed plus what it claimed
+    ///         never exceeds its gross earnings, so a forfeit only ever takes back what was earned.
+    function invariant_X04_owedNonNegative() public view {
+        assertEq(handler.owedOverEarned(), 0, "X-04: owed plus claimed exceeds earnings");
+    }
+
+    /// @notice Property E-01: no receipt field ever decreases.
+    function invariant_E01_receiptsMonotone() public view {
+        assertEq(handler.ghost_receiptDecreases(), 0, "E-01: a receipt field decreased");
+    }
+
+    /// @notice Property E-02: every settlement's supplied bid and ask depth equals the oracle's over the entries it
+    ///         processed.
+    function invariant_E02_suppliedMatchesOracle() public view {
+        assertEq(handler.ghost_suppliedMismatches(), 0, "E-02: supplied differs from the oracle");
+    }
+
+    /// @notice Property R-04: an aged withdrawal at an unmoved price never changes a side's rate at the next open,
+    ///         before decay.
+    function invariant_R04_withdrawalNeverRaisesRate() public view {
+        assertEq(handler.ghost_r04Violations(), 0, "R-04: an aged withdrawal changed the rate");
     }
 
     /// @notice End-state oracles D-01 and D-02, and the call summary.
@@ -137,10 +174,22 @@ contract LowtideInvariants is Test {
         (uint256 p0, uint256 p1) = handler.pendingTotals();
         (uint256 s0, uint256 s1) = handler.openSurcharge();
         _assertConserved(
-            handler.ghost_fees0(), handler.ghost_claimed0(), o0, p0, s0, handler.ghost_dustBound0(), "0"
+            handler.ghost_fees0() + handler.ghost_taken0(),
+            handler.ghost_claimed0(),
+            o0,
+            p0,
+            s0,
+            handler.ghost_dustBound0(),
+            "0"
         );
         _assertConserved(
-            handler.ghost_fees1(), handler.ghost_claimed1(), o1, p1, s1, handler.ghost_dustBound1(), "1"
+            handler.ghost_fees1() + handler.ghost_taken1(),
+            handler.ghost_claimed1(),
+            o1,
+            p1,
+            s1,
+            handler.ghost_dustBound1(),
+            "1"
         );
         IPoolManager manager = handler.poolManager();
         (Currency c0, Currency c1) = handler.currencies();

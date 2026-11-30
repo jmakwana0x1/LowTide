@@ -11,8 +11,8 @@ import {BandMeter} from "../../src/libraries/BandMeter.sol";
 import {Entry, RATE_SCALE} from "../../src/types/LowtideTypes.sol";
 
 /// @title ReferenceLedger
-/// @notice Brute-force oracle for SPEC 7: every position's liquidity history as the test recorded it, and its
-///         earnings from any range of entries, computed straight from SPEC 7.1 and 7.2 (D-01, D-05).
+/// @notice Brute-force oracle for SPEC 7, 8.2 and 9: every position's liquidity history as the test recorded it, with
+///         young removals' forfeits applied, and its earnings and supply from any range of entries (D-01, D-05, E-02).
 /// @dev Independent of `PositionLedger`: the history comes from the amounts the test itself minted and burned, not
 ///      from the hook's segments, and nothing is ever pruned. Contributions use `BandMeter.contributionAt` (M-04, M-05)
 ///      and the band edges `BandEdges._bandEdges` (M-06), the same closed form SPEC 4.4 names.
@@ -100,6 +100,55 @@ abstract contract ReferenceLedger {
             uint256 cAsk = BandMeter.contributionAt(liquidity, sl, su, e.sqrtPriceX96, eAsk);
             e0 += FullMath.mulDiv(cBid, e.wBid, RATE_SCALE);
             e1 += FullMath.mulDiv(cAsk, e.wAsk, RATE_SCALE);
+        }
+    }
+
+    /// @notice SPEC 8.2 in the oracle: a young removal forfeits its amount from the lot's add block on, so the position's
+    ///         history drops it from every change at or after `fromBlock`. Positions here hold one lot, so the young
+    ///         amount is their whole liquidity.
+    /// @param key The v4 position key.
+    /// @param fromBlock The lot's add block.
+    function _forfeitHistory(bytes32 key, uint256 fromBlock) internal {
+        uint256[] storage blocks = historyBlocks[key];
+        for (uint256 i; i < blocks.length; i++) {
+            if (blocks[i] >= fromBlock) historyLiquidity[key][i] = 0;
+        }
+    }
+
+    /// @notice A tracked position's add block: its first recorded change.
+    /// @param key The v4 position key.
+    /// @return The add block, or zero when untracked.
+    function _addBlockOf(bytes32 key) internal view returns (uint256) {
+        uint256[] storage blocks = historyBlocks[key];
+        return blocks.length == 0 ? 0 : blocks[0];
+    }
+
+    /// @notice SPEC 9: a tracked position's supplied contributions over entries `[fromIndex, toIndex)` with `w > 0`.
+    /// @param hook The hook holding the entries.
+    /// @param poolId The pool.
+    /// @param t The position.
+    /// @param fromIndex First entry.
+    /// @param toIndex Last entry, exclusive.
+    /// @param bandBps The pool's band, in basis points.
+    /// @return sBid Supplied bid depth, in token0.
+    /// @return sAsk Supplied ask depth, in token1.
+    function _oracleSupplied(
+        ILowtide hook,
+        PoolId poolId,
+        Tracked memory t,
+        uint256 fromIndex,
+        uint256 toIndex,
+        uint16 bandBps
+    ) internal view returns (uint256 sBid, uint256 sAsk) {
+        uint160 sl = TickMath.getSqrtPriceAtTick(t.tickLower);
+        uint160 su = TickMath.getSqrtPriceAtTick(t.tickUpper);
+        for (uint256 i = fromIndex; i < toIndex; i++) {
+            Entry memory e = hook.entryAt(poolId, i);
+            uint128 liquidity = _liquidityAtOpen(t.key, e.blockNumber);
+            if (liquidity == 0) continue;
+            (uint160 eBid, uint160 eAsk) = BandEdges._bandEdges(e.sqrtPriceX96, bandBps);
+            if (e.wBid != 0) sBid += BandMeter.contributionAt(liquidity, sl, su, e.sqrtPriceX96, eBid);
+            if (e.wAsk != 0) sAsk += BandMeter.contributionAt(liquidity, sl, su, e.sqrtPriceX96, eAsk);
         }
     }
 }

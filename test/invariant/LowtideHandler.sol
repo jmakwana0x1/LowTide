@@ -12,13 +12,15 @@ import {Vm} from "forge-std/Vm.sol";
 import {Position as V4Position} from "@uniswap/v4-core/src/libraries/Position.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 
+import {ILowtide} from "../../src/interfaces/ILowtide.sol";
 import {
     BlockRecord,
     FLAG_EXACT_ASK,
     FLAG_EXACT_BID,
     OpenState,
     Owed,
-    PIPS
+    PIPS,
+    Receipt as DepthReceipt
 } from "../../src/types/LowtideTypes.sol";
 import {Books} from "../utils/Books.sol";
 import {ReferenceLedger} from "../utils/ReferenceLedger.sol";
@@ -146,6 +148,34 @@ contract LowtideHandler is Books, ReferenceLedger {
     uint256 public ghost_claims;
     /// @notice JIT rounds.
     uint256 public ghost_jits;
+    /// @notice Taken from withdrawals by young removals (already-claimed forfeits), in token0: collected (SPEC 8.2).
+    uint256 public ghost_taken0;
+    /// @notice Taken from withdrawals by young removals, in token1.
+    uint256 public ghost_taken1;
+    /// @notice Forfeits redistributed into `S` by removals, in token0 (`ExitPriced`).
+    uint256 public ghost_pot0;
+    /// @notice Forfeits redistributed into `S` by removals, in token1.
+    uint256 public ghost_pot1;
+    /// @notice Aged removals that forfeited or had anything taken; X-03 needs zero.
+    uint256 public ghost_agedCharges;
+    /// @notice Receipt fields that decreased between observations; E-01 needs zero.
+    uint256 public ghost_receiptDecreases;
+    /// @notice Settlements whose supplied depth differs from the oracle; E-02 needs zero.
+    uint256 public ghost_suppliedMismatches;
+    /// @notice Aged first-call withdrawals that changed a side's rate; R-04 needs zero.
+    uint256 public ghost_r04Violations;
+    /// @notice Aged first-call withdrawals checked for R-04.
+    uint256 public ghost_r04Checks;
+    /// @notice Young removals priced.
+    uint256 public ghost_youngExits;
+    /// @notice The revert data of the last failed add or removal, for D-07's message.
+    bytes public ghost_lastLpRevert;
+    /// @notice Claimed per position in token0, for X-04.
+    mapping(bytes32 key => uint256 amount) public claimedOf0;
+    /// @notice Claimed per position in token1, for X-04.
+    mapping(bytes32 key => uint256 amount) public claimedOf1;
+    /// @notice Each tracked position's receipt as last observed, for E-01.
+    mapping(bytes32 key => DepthReceipt receipt) internal lastReceipt;
 
     constructor() {
         setUp();
@@ -199,12 +229,35 @@ contract LowtideHandler is Books, ReferenceLedger {
     function removePosition(uint256 index) external {
         if (positions.length == 0) return;
         _captureOpenStats();
-        try this.lpRemove(bound(index, 0, positions.length - 1)) {
-            ghost_removes++;
-        } catch {
-            ghost_lpFailures++;
-        }
+        _removeTracked(bound(index, 0, positions.length - 1));
         _observeOpen();
+        _checkReceipts();
+    }
+
+    /// @notice An aged withdrawal as a block's first call, so the price at the removal is the open price: the rate of
+    ///         each side at the next open, before decay, equals the rate at this block's open (R-04).
+    function agedWithdrawer(uint256 seed) external {
+        if (positions.length == 0) return;
+        uint256 index = seed % positions.length;
+        bytes32 key = _positionKey(positions[index]);
+        vm.roll(vm.getBlockNumber() + 1);
+        if (vm.getBlockNumber() - _addBlockOf(key) < DEFAULT_MIN_STAY_BLOCKS) return;
+        _captureOpenStats();
+        _removeTracked(index);
+        _observeOpen();
+        OpenState memory o = hook.openOf(bookId);
+        (uint256 w0Bid, uint256 w0Ask,) = hook.withheldOf(bookId);
+        (uint160 eBid, uint160 eAsk) = _edges(DEFAULT_BAND_BPS);
+        uint256 dBid = _walk(eBid, 0).depth;
+        uint256 dAsk = _walk(eAsk, 0).depth;
+        if (o.flags & FLAG_EXACT_BID != 0 && _specRate(dBid + w0Bid, DEFAULT_TARGET) != o.rateBid) {
+            ghost_r04Violations++;
+        }
+        if (o.flags & FLAG_EXACT_ASK != 0 && _specRate(dAsk + w0Ask, DEFAULT_TARGET) != o.rateAsk) {
+            ghost_r04Violations++;
+        }
+        ghost_r04Checks++;
+        _checkReceipts();
     }
 
     /// @notice JIT liquidity: adds a narrow position inside the ask band, swaps through it and removes it, all in the
@@ -218,10 +271,7 @@ contract LowtideHandler is Books, ReferenceLedger {
             lower, lower + JIT_SPACINGS * bookKey.tickSpacing, uint128(bound(seed, 1e18, 1e24)), true
         ) {
             _trade(false, -int256(bound(seed >> 128, 1e18, 1e22)));
-            try this.lpRemove(positions.length - 1) {}
-            catch {
-                ghost_lpFailures++;
-            }
+            _removeTracked(positions.length - 1);
             ghost_jits++;
         } catch {
             ghost_lpFailures++;
@@ -237,12 +287,17 @@ contract LowtideHandler is Books, ReferenceLedger {
         if (tracked.length == 0) return;
         Tracked memory t = tracked[seed % tracked.length];
         (, uint256 cursorBefore,) = hook.positionOf(bookId, t.key);
+        DepthReceipt memory before = hook.receiptOf(bookId, t.key);
+        // E-01 across every action since the last observation: nothing may have lowered a field.
+        if (_decreased(lastReceipt[t.key], before)) ghost_receiptDecreases++;
+        lastReceipt[t.key] = before;
         try hook.settle(bookId, t.key, bound(page, 1, MAX_PAGE)) returns (uint256 e0, uint256 e1) {
             (, uint256 cursorAfter,) = hook.positionOf(bookId, t.key);
             (uint256 o0, uint256 o1) =
                 _oracleEarnings(hook, bookId, t, cursorBefore, cursorAfter, DEFAULT_BAND_BPS);
             if (o0 != e0 || o1 != e1) ghost_settleMismatches++;
             if (t.jit) ghost_jitEarnings += e0 + e1;
+            _checkSupplied(t, cursorBefore, cursorAfter);
             ghost_settles++;
         } catch {
             ghost_ledgerReverts++;
@@ -263,10 +318,120 @@ contract LowtideHandler is Books, ReferenceLedger {
             if (_trackedOf(key).jit) ghost_jitEarnings += a0 + a1;
             ghost_claimed0 += a0;
             ghost_claimed1 += a1;
+            claimedOf0[key] += a0;
+            claimedOf1[key] += a1;
             ghost_claims++;
         } catch {
             ghost_ledgerReverts++;
         }
+    }
+
+    /// @notice Removes a live position, measuring what the hook takes from the withdrawal and the forfeits it
+    ///         redistributes; a young removal forfeits its history in the oracle, an aged one must cost nothing (X-03).
+    /// @param index Index into `positions`.
+    function _removeTracked(uint256 index) internal {
+        bytes32 key = _positionKey(positions[index]);
+        uint256 addBlock = _addBlockOf(key);
+        bool young = vm.getBlockNumber() - addBlock < DEFAULT_MIN_STAY_BLOCKS;
+        uint256 c0 = manager.balanceOf(address(hook), bookKey.currency0.toId());
+        uint256 c1 = manager.balanceOf(address(hook), bookKey.currency1.toId());
+        vm.recordLogs();
+        try this.lpRemove(index) {
+            uint256 t0 = manager.balanceOf(address(hook), bookKey.currency0.toId()) - c0;
+            uint256 t1 = manager.balanceOf(address(hook), bookKey.currency1.toId()) - c1;
+            (uint256 p0, uint256 p1) = _forfeitPots(vm.getRecordedLogs());
+            (ghost_taken0, ghost_taken1, ghost_pot0, ghost_pot1) =
+            (ghost_taken0 + t0, ghost_taken1 + t1, ghost_pot0 + p0, ghost_pot1 + p1);
+            if (young) {
+                _forfeitHistory(key, addBlock);
+                ghost_youngExits++;
+            } else if (t0 + t1 + p0 + p1 != 0) {
+                ghost_agedCharges++;
+            }
+            ghost_removes++;
+        } catch (bytes memory reason) {
+            ghost_lpFailures++;
+            ghost_lastLpRevert = reason;
+        }
+    }
+
+    /// @notice The forfeits of the `ExitPriced` events in `logs`.
+    /// @param logs Recorded logs.
+    /// @return p0 Forfeits, in token0.
+    /// @return p1 Forfeits, in token1.
+    function _forfeitPots(Vm.Log[] memory logs) internal view returns (uint256 p0, uint256 p1) {
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter != address(hook) || logs[i].topics[0] != ILowtide.ExitPriced.selector) {
+                continue;
+            }
+            (,,, uint256 f0, uint256 f1) =
+                abi.decode(logs[i].data, (uint128, uint256, uint256, uint256, uint256));
+            (p0, p1) = (p0 + f0, p1 + f1);
+        }
+    }
+
+    /// @notice E-02: a settlement's supplied depth equals the oracle's over the entries its cursor passed.
+    /// @param t The position.
+    /// @param fromIndex First entry settled.
+    /// @param toIndex Cursor after, exclusive.
+    function _checkSupplied(Tracked memory t, uint256 fromIndex, uint256 toIndex) internal {
+        DepthReceipt memory r = hook.receiptOf(bookId, t.key);
+        DepthReceipt memory before = lastReceipt[t.key];
+        lastReceipt[t.key] = r;
+        // E-01 across the settlement itself; a decrease is counted there, and the supplied check is skipped.
+        if (_decreased(before, r)) {
+            ghost_receiptDecreases++;
+            return;
+        }
+        (uint256 sBid, uint256 sAsk) = _oracleSupplied(hook, bookId, t, fromIndex, toIndex, DEFAULT_BAND_BPS);
+        if (r.suppliedBid - before.suppliedBid != sBid || r.suppliedAsk - before.suppliedAsk != sAsk) {
+            ghost_suppliedMismatches++;
+        }
+    }
+
+    /// @notice E-01: no tracked receipt field ever decreases.
+    function _checkReceipts() internal {
+        for (uint256 i; i < tracked.length; i++) {
+            bytes32 key = tracked[i].key;
+            DepthReceipt memory r = hook.receiptOf(bookId, key);
+            if (_decreased(lastReceipt[key], r)) ghost_receiptDecreases++;
+            lastReceipt[key] = r;
+        }
+    }
+
+    /// @notice Whether any field of `b` is below the same field of `a`.
+    /// @param a The earlier receipt.
+    /// @param b The later receipt.
+    /// @return True when some field decreased.
+    function _decreased(DepthReceipt memory a, DepthReceipt memory b) internal pure returns (bool) {
+        return b.firstBlock < a.firstBlock || b.lastChangeBlock < a.lastChangeBlock
+            || b.entriesPresent < a.entriesPresent || b.earned0 < a.earned0 || b.earned1 < a.earned1
+            || b.suppliedBid < a.suppliedBid || b.suppliedAsk < a.suppliedAsk
+            || b.addedInShortfallBid < a.addedInShortfallBid || b.addedInShortfallAsk < a.addedInShortfallAsk
+            || b.withdrawnInShortfallBid < a.withdrawnInShortfallBid
+            || b.withdrawnInShortfallAsk < a.withdrawnInShortfallAsk || b.refunded0 < a.refunded0
+            || b.refunded1 < a.refunded1 || b.forfeited0 < a.forfeited0 || b.forfeited1 < a.forfeited1;
+    }
+
+    /// @notice X-04: positions whose `owed` plus what they claimed exceeds their gross earnings.
+    /// @return n The count; X-04 needs zero.
+    function owedOverEarned() external view returns (uint256 n) {
+        for (uint256 i; i < tracked.length; i++) {
+            bytes32 key = tracked[i].key;
+            (,, Owed memory owed) = hook.positionOf(bookId, key);
+            DepthReceipt memory r = hook.receiptOf(bookId, key);
+            if (owed.owed0 + claimedOf0[key] > r.earned0 || owed.owed1 + claimedOf1[key] > r.earned1) n++;
+        }
+    }
+
+    /// @notice SPEC 5.3 at the default config.
+    /// @param priced Priced depth.
+    /// @param target Target.
+    /// @return Rate, in pips.
+    function _specRate(uint256 priced, uint256 target) internal pure returns (uint24) {
+        uint256 den = target * (10_000 - DEFAULT_THRESHOLD_BPS);
+        if (priced * 10_000 >= den) return 0;
+        return uint24(DEFAULT_MAX_RATE_PIPS * (den - priced * 10_000) / den);
     }
 
     // ------------------------------------------------------------------------------------------------ LP internals
@@ -466,14 +631,14 @@ contract LowtideHandler is Books, ReferenceLedger {
                 (uint256 carry0, uint256 bound0) = _closeSide(
                     ghost_lastS0,
                     lastOpen.flags & FLAG_EXACT_BID != 0,
-                    lastOpen.depthBid,
+                    _entryDenominator(lastOpen.depthBid, lastOpen.forfeitedBid),
                     currentStats.stepsBid,
                     currentStats.nBid
                 );
                 (uint256 carry1, uint256 bound1) = _closeSide(
                     ghost_lastS1,
                     lastOpen.flags & FLAG_EXACT_ASK != 0,
-                    lastOpen.depthAsk,
+                    _entryDenominator(lastOpen.depthAsk, lastOpen.forfeitedAsk),
                     currentStats.stepsAsk,
                     currentStats.nAsk
                 );
@@ -489,6 +654,15 @@ contract LowtideHandler is Books, ReferenceLedger {
         lastOpen = o;
         ghost_lastS0 = o.surchargeBid;
         ghost_lastS1 = o.surchargeAsk;
+    }
+
+    /// @notice SPEC 3 step 1's entry denominator `D - X`, or zero when the forfeited depth covers the depth (a declined
+    ///         side stores `D = 0` while young exits may still add to `X`), which carries `S` as `EntryLog.close` does.
+    /// @param depth The side's `D`.
+    /// @param forfeited The side's `X`.
+    /// @return `D - X`, or zero.
+    function _entryDenominator(uint256 depth, uint256 forfeited) internal pure returns (uint256) {
+        return depth > forfeited ? depth - forfeited : 0;
     }
 
     /// @notice One side of a block's close: what carries, and its SPEC 7.5 dust-bound term when it becomes an entry.

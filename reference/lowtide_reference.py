@@ -8,6 +8,8 @@ rationals floored once (SPEC 13 "Contribution"), and each earning is floor(c * w
     liquidity_at_open(history, q)         SPEC 7.2: the last change strictly before block q, else zero
     earnings(entries, lower, upper, history, band_bps)
                                           SPEC 7.1, summed over entries, per side
+    supplied(entries, lower, upper, history, band_bps)
+                                          SPEC 9: contributions summed over entries with w > 0, per side
 """
 from __future__ import annotations
 
@@ -50,6 +52,23 @@ def earnings(entries: list[tuple[int, int, int, int]], lower: int, upper: int, h
         e0 += c_bid * w_bid // Q96  # down (SPEC 13 "Earnings")
         e1 += c_ask * w_ask // Q96  # down (SPEC 13 "Earnings")
     return e0, e1
+
+
+def supplied(entries: list[tuple[int, int, int, int]], lower: int, upper: int, history: list[tuple[int, int]],
+             band_bps: int) -> tuple[int, int]:
+    """SPEC 9: (suppliedBid, suppliedAsk), the position's contributions over the entries whose side's w is positive."""
+    s_lower, s_upper = sqrt_at_tick(lower), sqrt_at_tick(upper)
+    s_bid = s_ask = 0
+    for block, p, w_bid, w_ask in entries:
+        liq = liquidity_at_open(history, block)
+        if liq == 0:
+            continue
+        e_bid, e_ask = band_edges(p, band_bps)
+        if w_bid:
+            s_bid += math.floor(contribution_truth(liq, s_lower, s_upper, p, e_bid))  # down, once
+        if w_ask:
+            s_ask += math.floor(contribution_truth(liq, s_lower, s_upper, p, e_ask))  # down, once
+    return s_bid, s_ask
 
 
 def _self_check() -> None:
