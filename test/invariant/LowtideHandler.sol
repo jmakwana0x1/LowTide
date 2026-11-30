@@ -121,11 +121,11 @@ contract LowtideHandler is Books, ReferenceLedger {
     uint256 public ghost_charged;
     /// @notice Successful swaps.
     uint256 public ghost_swaps;
-    /// @notice Successful adds.
+    /// @notice Successful adds of any kind, JIT included, for the vacuity check.
     uint256 public ghost_adds;
     /// @notice Successful removals.
     uint256 public ghost_removes;
-    /// @notice Block rolls.
+    /// @notice Block advances made by any action, for the vacuity check.
     uint256 public ghost_rolls;
     /// @notice Claimed in token0, over the run.
     uint256 public ghost_claimed0;
@@ -244,6 +244,7 @@ contract LowtideHandler is Books, ReferenceLedger {
         uint256 index = seed % positions.length;
         bytes32 key = _positionKey(positions[index]);
         vm.roll(vm.getBlockNumber() + 1);
+        ghost_rolls++;
         if (vm.getBlockNumber() - _addBlockOf(key) < DEFAULT_MIN_STAY_BLOCKS) return;
         _captureOpenStats();
         _removeTracked(index);
@@ -273,6 +274,7 @@ contract LowtideHandler is Books, ReferenceLedger {
         try this.lpAdd(
             lower, lower + JIT_SPACINGS * bookKey.tickSpacing, uint128(bound(seed, 1e18, 1e24)), true
         ) {
+            ghost_adds++;
             _trade(false, -int256(bound(seed >> 128, 1e18, 1e22)));
             _removeTracked(positions.length - 1);
             ghost_jits++;
