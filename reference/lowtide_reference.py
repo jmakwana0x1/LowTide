@@ -4,7 +4,7 @@ Written from docs/SPEC.md, sharing no code with src/. Band edges and the real-va
 depth_reference.py, itself independent of the Solidity. All arithmetic is exact: contributions are exact
 rationals floored once (SPEC 13 "Contribution"), and each earning is floor(c * w / 2^96) (SPEC 13 "Earnings").
 
-    entry_rate(S, D)                      SPEC 3 step 1: w = floor(S * 2^96 / D)
+    entry_rate(S, D, X)                   SPEC 3 step 1: w = floor(S * 2^96 / (D - X))
     liquidity_at_open(history, q)         SPEC 7.2: the last change strictly before block q, else zero
     earnings(entries, lower, upper, history, band_bps)
                                           SPEC 7.1, summed over entries, per side
@@ -19,9 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from depth_reference import Q96, band_edges, contribution_truth, sqrt_at_tick  # noqa: E402
 
 
-def entry_rate(surcharge: int, depth: int) -> int:
-    """SPEC 3 step 1: the entry rate of a side, rounded down (SPEC 13 "Entry rate w")."""
-    return surcharge * Q96 // depth
+def entry_rate(surcharge: int, depth: int, forfeited: int = 0) -> int:
+    """SPEC 3 step 1: the entry rate of a side over its depth less the forfeited depth of SPEC 8.2, rounded down
+    (SPEC 13 "Entry rate w")."""
+    return surcharge * Q96 // (depth - forfeited)
 
 
 def liquidity_at_open(history: list[tuple[int, int]], q: int) -> int:
