@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.12, 2026-11-30. Status: normative.
+Version 1.1.13, 2026-11-30. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -195,11 +195,11 @@ Every add creates `Lot{addBlock: b, liquidity: x}`; adds to one position in one 
 
 ### 8.2 Forfeit
 
-For a young amount `x` from lot `l`, for each side:
+A removal at block `b` draws young parts `x_l` from lots `l` (section 8.1). At each block `q`, the removal's young amount present at `q`'s open is `Y_q = sum of x_l over the parts with l.addBlock < q`. For each side:
 
-`F_s = sum over entries e with l.addBlock < block(e) < b of floor(c(x, range, block(e), s) * w_s(e) / RATE_SCALE)`.
+`F_s = sum over entries e with block(e) < b of floor(c(Y_block(e), range, block(e), s) * w_s(e) / RATE_SCALE)`.
 
-The entries are found through the entry indexes stored in the ring records, so the scan is bounded by `k`. This is the section 7.1 formula on the same entries, so it equals exactly what `x` earned. The settled part is subtracted from `owed` up to what is still owed; whatever of it the owner has already claimed is taken from the removal's withdrawn principal (its delta less the LP fees it carries, since PositionManager rejects a removal whose principal goes negative) through `afterRemoveLiquidityReturnDelta`, in the side's own currency first and the remainder converted at the removal block's open price `p_b` with the rounding of section 8.3, and anything still uncollectable is waived, so a removal never reverts and a young exit keeps nothing it earned. Every segment with `fromBlock >= l.addBlock` is reduced by `x`, so the unsettled part is never credited and `x` is excluded from block `b`'s own entry. When `l.addBlock < b`, so `x` was present at `b`'s open, `c(x, range, b, s)` at `p_b` is added to the forfeited depth `X_s(b)`, which leaves block `b`'s entry denominator (section 3 step 1): the share of `S_s(b)` that `x` would have earned is paid to the rest instead of stranded in the hook. And `F_s` is added to `S_s(b)`, so it is redistributed to the liquidity present at block `b`'s open.
+The young draw is priced per block as one amount, so a removal costs one evaluation per ring record, bounded by `k`, however many lots it draws. The entries are found through the entry indexes stored in the ring records. This is the section 7.1 formula on the same entries applied to the young amount, so it equals what that amount earned priced as one amount; it is at most what the position earned at each entry and never less than the per-lot sum, because a sum of floors never exceeds the floor of the sum. The settled part is subtracted from `owed` up to what is still owed; whatever of it the owner has already claimed is taken, after the refund of section 8.3, from what remains of the removal's withdrawn principal (its delta less the LP fees it carries, since PositionManager rejects a removal whose principal goes negative) through `afterRemoveLiquidityReturnDelta`, in the side's own currency first and the remainder converted at the removal block's open price `p_b` with the rounding of section 8.3, and anything still uncollectable is waived, so a removal never reverts and a young exit keeps nothing it earned. For each part, every segment with `fromBlock >= l.addBlock` is reduced by `x_l`, so the unsettled part is never credited and the young amount is excluded from block `b`'s own entry; the remaining credit `c(L - Y_q)` plus the forfeit's `c(Y_q)` never exceeds `c(L)`, so nothing is paid twice. `c(Y_b, range, b, s)` at `p_b`, the contribution of the parts present at `b`'s open, is added to the forfeited depth `X_s(b)`, which leaves block `b`'s entry denominator (section 3 step 1): the share of `S_s(b)` that the young amount would have earned is paid to the rest instead of stranded in the hook. And `F_s` is added to `S_s(b)`, so it is redistributed to the liquidity present at block `b`'s open.
 
 ### 8.3 Refund
 
@@ -207,7 +207,7 @@ The refund prices the discount young liquidity created, alone and together, meas
 
 **Young depth.** At each open of block `q`, the young pointer moves from the last open's `slot0` tick to the current one across the initialized ticks of the pool's own bitmap, applying each tick's `youngNet`: one read per tick that swaps crossed since the last open, crossings the swappers already paid for in the pool. While the expiry queue is empty the pointer jumps to `p_q` and its `slot0` tick with `active = 0`. A `FULL` walk then reads `youngNet` at each of its steps and accumulates `Yhat_s(q)`, the ghost book's depth from `p_q` to `e_s(q)` with v4's amount formulas rounded **down** per step, and stores it in record `q`. The ghost book is a subset of the pool's liquidity and its walk rounds down where the meter rounds up, so `Yhat_s(q) <= D_s(q) <= P_s(q)`. A lot counts in `Yhat_s(q)` exactly when it was added before `q`, has not been removed, and has not been expired.
 
-**Per block.** For a ring record `q`, a side `s` whose depth at `q` was exact, and a young amount `x` on `range`:
+**Per block.** For a ring record `q`, a side `s` whose depth at `q` was exact, and the removal's young amount `x = Y_q` present at `q`'s open (section 8.2) on `range`:
 
 - `individual_s(q, x) = floor(V_s(q) * (rate_s(max(P_s(q) - c(x, range, q, s), 0)) - r_s(q)) / PIPS)`: the discount `x` alone created, with its contribution `c` at `p_q` rounded down (section 4.4).
 - `J_s(q) = floor(V_s(q) * (rate_s(max(P_s(q) - Yhat_s(q), 0)) - r_s(q)) / PIPS)`: the joint discount of all young liquidity.
@@ -215,11 +215,11 @@ The refund prices the discount young liquidity created, alone and together, meas
 
 In both terms, only the counterfactual rate is unfloored: `rate_s(P - c)` and `rate_s(P - Yhat)` are the section 5.3 ramp without its final floor, `maxRatePips * num / den` as an exact fraction. The charged rate `r_s(q)` is subtracted exactly as stored, already floored, because that is the rate takers paid. Each term is then floored once, at the end, with `FullMath.mulDiv`. So a term is never below `V_s(q) * (floor(rate_s(.)) - r_s(q)) / PIPS`, the discount the takers actually received (Appendix B.8); it is against the remover, and it keeps `J` linear in `Yhat` past the threshold (section 8.4). A side whose measurement at `q` was declined (section 4.3) contributes nothing to that side's refund for block `q`: its depth is unknown, not zero.
 
-**Total.** For a young amount `x` from lot `l`, for each side:
+**Total.** For a removal at `b`, for each side:
 
-`R_s = sum over ring records q with l.addBlock < q <= b of max(individual_s(q, x), share_s(q, x))`
+`R_s = sum over ring records q <= b with Y_q > 0 of max(individual_s(q, Y_q), share_s(q, Y_q))`
 
-where the counterfactual `rate_s(.)` is the unfloored ramp above, evaluated on the stored priced depth, and `r_s(q)` is the stored charged rate. A ring slot whose stored block is not `q` means no open happened in block `q`, so it contributes nothing. Because `cup` rounds up and the ghost walk rounds down, the young lots' `cup` values sum to at least `Yhat_s(q)` while the queue is current, so their shares sum to at least `J_s(q)` however the liquidity is split across lots and owners. The individual term stays as a floor.
+where the counterfactual `rate_s(.)` is the unfloored ramp above, evaluated on the stored priced depth, and `r_s(q)` is the stored charged rate. A ring slot whose stored block is not `q` means no open happened in block `q`, so it contributes nothing. Because `cup` rounds up, each young amount's `cup` is at least its exact contribution; because the ghost walk rounds down, `Yhat_s(q)` is at most the exact contribution of all young liquidity at `q`. So the `cup` values of any partition of that liquidity into young amounts, whether by lot, removal or owner, sum to at least `Yhat_s(q)` while the queue is current, and their shares sum to at least `J_s(q)` however the liquidity is split. The individual term stays as a floor. A removal's young draw counts as one lot of its position for the argument of section 8.4.
 
 **Never a lower bound.** Every record that prices a lot was written at an open where that lot was young, so the ring was active, SPEC 3 step 4 forced a `FULL` walk, and both `P_s(q)` and `Yhat_s(q)` are complete measurements unless that side was declined, in which case it contributes nothing.
 
@@ -228,7 +228,7 @@ where the counterfactual `rate_s(.)` is the unfloored ramp above, evaluated on t
 - token0 to token1: `ceil(ceil(a * p_q / 2^96) * p_q / 2^96)`;
 - token1 to token0: `ceil(ceil(a * 2^96 / p_q) * 2^96 / p_q)`;
 
-and taken in the other currency while the withdrawn amount left there lasts. The bid remainder draws only on token1 and the ask remainder only on token0, so the two conversions never compete and their order does not matter. Whatever remains is waived, so the refund never exceeds the withdrawal's total value and a removal never reverts (property X-05). Refunds are taken through `afterRemoveLiquidityReturnDelta`, minted to the hook, and each part is added to the open surcharge pot `S(b)` of the currency it was taken in (`S_bid` for token0, `S_ask` for token1).
+and taken in the other currency while the withdrawn amount left there lasts. The bid remainder draws only on token1 and the ask remainder only on token0, so the two conversions never compete and their order does not matter. Whatever remains is waived, so the refund never exceeds the withdrawal's total value and a removal never reverts (property X-05): a conversion whose result would exceed what is left in the other currency takes all of it without computing the excess. The withdrawn amounts here are the removal's principal, its delta less the LP fees it carries (section 8.2), and the refund is taken before the claimed-forfeit part of section 8.2, which draws on what remains. Refunds are taken through `afterRemoveLiquidityReturnDelta`, minted to the hook, and each part is added to the open surcharge pot `S(b)` of the currency it was taken in (`S_bid` for token0, `S_ask` for token1).
 
 ### 8.4 Why spoofing never profits
 
@@ -245,8 +245,8 @@ struct Receipt {
     uint64 firstBlock;            // block of the position's first add
     uint64 lastChangeBlock;       // block of the latest liquidity change
     uint32 entriesPresent;        // entries in which the position had nonzero contribution
-    uint128 earned0;              // settled earnings, token0 (bid side), gross; net is earned0 - forfeited0
-    uint128 earned1;              // settled earnings, token1 (ask side), gross; net is earned1 - forfeited1
+    uint128 earned0;              // settled earnings, token0 (bid side), gross of forfeits
+    uint128 earned1;              // settled earnings, token1 (ask side), gross of forfeits
     uint128 suppliedBid;          // sum of bid contributions over entries with w_bid > 0
     uint128 suppliedAsk;          // sum of ask contributions over entries with w_ask > 0
     uint128 addedInShortfallBid;  // contribution of liquidity added while r_bid > 0
@@ -255,8 +255,8 @@ struct Receipt {
     uint128 withdrawnInShortfallAsk;
     uint128 refunded0;            // refunds paid, token0
     uint128 refunded1;            // refunds paid, token1
-    uint128 forfeited0;           // forfeits, token0
-    uint128 forfeited1;           // forfeits, token1
+    uint128 forfeited0;           // forfeits collected in token0, settled or not, including converted parts
+    uint128 forfeited1;           // forfeits collected in token1, settled or not, including converted parts
 }
 ```
 
