@@ -54,9 +54,11 @@ def joint_discount(volume: int, priced: int, y_hat: int, r: int, target: int, s0
     return floor(volume * (rate_exact(max(priced - y_hat, 0), target, s0, rmax) - r) / PIPS)
 
 
-def individual_refund_charged(volume: int, priced: int, c_x: int, fees: int, target: int, s0: int, rmax: int) -> int:
-    """SPEC 8.3 (1.1.15): max(0, floor(V * rate_u(P - c) / 1e6 - F)), with F the fees actually charged in the block."""
-    return max(0, floor(volume * rate_exact(max(priced - c_x, 0), target, s0, rmax) / PIPS - fees))
+def individual_refund_charged(volume: int, priced: int, c_x: int, fees: int, target: int, s0: int, rmax: int,
+                              forfeited: int = 0) -> int:
+    """SPEC 8.3 (1.1.17): max(0, floor(V * rate_u(P - X - c) / 1e6 - F)), with F the fees actually charged in the block
+    and X the block's forfeited depth when the term is priced."""
+    return max(0, floor(volume * rate_exact(max(priced - forfeited - c_x, 0), target, s0, rmax) / PIPS - fees))
 
 
 def joint_discount_charged(volume: int, priced: int, y_hat: int, fees: int, target: int, s0: int, rmax: int) -> int:
