@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.17, 2026-12-01. Status: normative.
+Version 1.1.18, 2026-12-01. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -241,7 +241,7 @@ On Unichain, transactions are ordered by priority fee within each 200 ms flashbl
 
 ### 8.5 Aged removals
 
-Add the removed amount's contributions to `W` (section 5.1). If `r_s(b) > 0`, add them to the receipt's `withdrawnInShortfall_s`.
+Add the removed amount's contributions to `W` (section 5.1). If the side's rate in force at the removal is positive, add them to the receipt's `withdrawnInShortfall_s`. The rate in force is the rate a swap at that moment would pay: the open's `r_s(b)`, raised by any earlier young exit in the block (section 5.3).
 
 ## 9. Receipts
 
@@ -254,9 +254,9 @@ struct Receipt {
     uint128 earned1;              // settled earnings, token1 (ask side), gross of forfeits
     uint128 suppliedBid;          // sum of bid contributions over entries with w_bid > 0
     uint128 suppliedAsk;          // sum of ask contributions over entries with w_ask > 0
-    uint128 addedInShortfallBid;  // contribution of liquidity added while r_bid > 0
+    uint128 addedInShortfallBid;  // contribution of liquidity added while the bid rate in force > 0 (section 8.5)
     uint128 addedInShortfallAsk;
-    uint128 withdrawnInShortfallBid; // contribution of aged liquidity removed while r_bid > 0
+    uint128 withdrawnInShortfallBid; // contribution of aged liquidity removed while the bid rate in force > 0
     uint128 withdrawnInShortfallAsk;
     uint128 refunded0;            // refunds paid, token0
     uint128 refunded1;            // refunds paid, token1
@@ -265,11 +265,15 @@ struct Receipt {
 }
 ```
 
-Every field is cumulative and never decreases (property E-01). `receiptOf(poolId, positionKey)` returns settled values; `pendingReceipt(poolId, positionKey, maxEntries)` is a view that includes unsettled entries. A position is identified by its pool and its v4 position key, as for `settle` (section 7.3). Contracts that gate on receipts call `settle` first and compare two snapshots, never a single reading.
+Every field is cumulative and never decreases (property E-01). `receiptOf(poolId, positionKey)` returns settled values; `pendingReceipt(poolId, positionKey, maxEntries)` is a view that includes unsettled entries. A position is identified by its pool and its v4 position key, as for `settle` (section 7.3). Contracts that gate on receipts call `settle` first and compare two snapshots, never a single reading. Two more views complete the interface `IDepthReceipt`: `ownerOf(poolId, positionKey)`, the address `claim` pays (the position's sender, or the owner of its PositionManager NFT), and `isSettled(poolId, positionKey)`, true when the position has no unsettled entry.
 
 ## 10. Consumer: `ReceiptGatedIncentives`
 
-A sponsor (an issuer or a DAO incentive program) funds a budget in one token and sets `ratePerBidDepth` and `ratePerAskDepth`. A position owner calls `register(positionKey)`, which requires a settled position and snapshots its receipt. After `windowBlocks`, `claimIncentive(positionKey)` pays `ratePerBidDepth * (suppliedBid delta) + ratePerAskDepth * (suppliedAsk delta)`, capped by the remaining budget, and pays zero if the window shows any refund or any withdrawal during a shortfall. It reads LOWTIDE only through `IDepthReceipt`. Its purpose is to prove the receipt is a primitive another contract can price against.
+A sponsor (an issuer or a DAO incentive program) deploys the contract for one pool and one budget token, with `ratePerBidDepth`, `ratePerAskDepth` (budget-token units per `1e18` units of supplied depth) and `windowBlocks` fixed at construction; anyone may `fund` the budget. The owner of a position (`ownerOf`) calls `register(positionKey)`, which requires a settled position (`isSettled`) and snapshots its receipt. After `windowBlocks`, `claimIncentive(positionKey)`, again by the owner of a settled position, pays
+
+`floor(ratePerBidDepth * dSuppliedBid / 1e18) + floor(ratePerAskDepth * dSuppliedAsk / 1e18)`
+
+over the receipt's deltas since the snapshot, capped by the remaining budget, and pays zero if the window shows any refund, any forfeit, or any withdrawal during a shortfall. Each claim takes a new snapshot, so windows chain. It reads LOWTIDE only through `IDepthReceipt`. Its purpose is to prove the receipt is a primitive another contract can price against (property E-04).
 
 ## 11. Hook permissions
 
@@ -312,6 +316,7 @@ Errors are custom and named for the broken rule: `NotRegistered`, `DirectInitial
 | Contribution for the joint share, `cup` | up, once | Same reason; against the remover. |
 | Refund, joint share | up | Shares of any split sum to at least `J`, so splitting never lowers the refund (X-06). |
 | Refund conversion | up, at each of its two steps | Against the remover, who chose to withdraw in the other currency. |
+| Incentive payout (`ReceiptGatedIncentives`) | down, per side | Never above the sponsor's rate; the budget cap applies after. |
 | Decay of `W` | down, on the exponent's magnitude (up, with `LN2_WAD_UP`) and on the product; `expWad`'s own error is within the R-06 tolerance | Releases withheld credit slightly early. |
 | Early-stop depth target (`_earlyStopTarget`) | up, on `T * (10_000 - thresholdBps) / 10_000`; then `W` subtracted; at least 1 | Exact, not lossy: for an integer `P`, `P >= ceil(X / 10_000)` exactly when `P * 10_000 >= X`, so a walk that reaches the target proves the rate is zero (M-07). The floor of 1 keeps the stop test meaningful, since a target of 0 means a full walk; when `W` alone clears the threshold the rate is zero whatever the depth. |
 | Band edges `e_bid`, `e_ask` (`_bandEdges`) | down, on `sqrt(1 -/+ x)` (the same floor sqrt in 1e18 fixed point that `stepBound` uses) and on the product with `p_b`; then clamped into `[MIN_SQRT_PRICE + 1, MAX_SQRT_PRICE - 1]`, then capped at `p_b` | At `p_b = 2^96` the bid edge is exactly the price `stepBound` takes its tick from; at any other `p_b` flooring the product widens the bid band by under `1 / e_bid` relative, far below one tick, which the slack in `stepBound` absorbs, and M-03 is checked for every `p_b`, not only `2^96`. The ask side is narrower and fits the same bound. The clamp makes every edge of a non-empty side a valid v4 swap limit (M-06). |
@@ -333,6 +338,8 @@ Bunni v2 lost about $8.4M in September 2025 to rounding directions that were saf
 10. An exact-input swap that stops at its price limit pays the surcharge on its full specified input `A`, not on the smaller input that filled (section 6.1). v4 offers no input-currency delta after an exact-input swap. A swap-to-price call (a huge `amountSpecified` stopped by its limit) on a short side therefore owes a fee it cannot settle and reverts, though the bare pool would accept it (property C-05 states the exception). Routers and rebalancers that swap to a price, or quote with limits, should swap exact output, which pays only on what fills.
 11. Surcharge collected while a side's exact depth was zero (an empty band) carries to the next exact open (section 3 step 1) and is paid to the liquidity present there, which can be liquidity added in the block after the charged swaps. Capturing it this way requires providing that depth at the next open, and from P5 a young exit forfeits what it earned, so a quick add-and-leave keeps nothing; one that stays `k` blocks has refilled the side.
 12. A young exit raises the rest of its block's rate on its side (section 5.3), and a re-add in the same block is not present at that block's open, so it does not lower it back; letting it would reopen the remove-before-swap spoof. An LP can therefore remove a young lot as each block's first call and re-add it at once: the block then prices as if that lot were absent, while the re-added liquidity still fills swaps. Takers never pay more than they would if the lot did not exist, the extra surcharge goes to the liquidity present at the open less `X`, the cycler pays gas every block and its lot never ages, and its own refund and forfeit stay zero only because no volume preceded each exit. Liquidity that wants to count toward the rate stays put.
+13. A forfeit's claimed part is taken from whoever removes the young liquidity (section 8.2). A PositionManager position sold while young carries its seller's claimed earnings: the buyer's young exit pays them back. A forfeit larger than the removal's principal is waived above the principal.
+14. `ReceiptGatedIncentives` has no sponsor withdrawal: a budget once funded is spent only on claims. A sponsor that wants an exit funds in tranches.
 
 ## 15. Amending this spec
 

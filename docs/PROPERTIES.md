@@ -72,8 +72,8 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 |---|---|---|---|---|
 | E-01 | Every receipt field is non-decreasing. | I, C | `invariant_E01_receiptsMonotone` | 5 |
 | E-02 | `suppliedBid` and `suppliedAsk` equal the reference sum of contributions over entries present. | I, X | `invariant_E02_suppliedMatchesOracle`, `testDiff_E02_suppliedMatchesReference` | 5 |
-| E-03 | `withdrawnInShortfall` grows exactly when aged liquidity is removed while that side's rate is positive. | U | `test_E03_shortfallWithdrawalRecorded` | 5 |
-| E-04 | `ReceiptGatedIncentives` pays zero for any window with a refund or a shortfall withdrawal, and never pays beyond its budget. | U, F | `test_E04_gatedByReceipt`, `testFuzz_E04_budgetCap` | 5 |
+| E-03 | `withdrawnInShortfall` grows exactly when aged liquidity is removed while that side's rate in force is positive, the open's rate raised by any earlier young exit in the block (SPEC 8.5). | U | `test_E03_shortfallWithdrawalRecorded`, `test_E03_youngShortfallWithdrawalNotRecorded`, `test_E03_shortfallUsesRateInForce` | 5 |
+| E-04 | `ReceiptGatedIncentives` pays exactly `floor(ratePerBidDepth * dSuppliedBid / 1e18) + floor(ratePerAskDepth * dSuppliedAsk / 1e18)` over a window, zero for any window with a refund, a forfeit or a shortfall withdrawal, only to the position's owner and only for a settled position, and never beyond its budget (SPEC 10). | U, F | `test_E04_gatedByReceipt`, `test_E04_onlyOwnerClaims`, `test_E04_requiresSettled`, `testFuzz_E04_budgetCap` | 5 |
 
 ## S: safety (SPEC 2.3, 7.4, 11, 13)
 
