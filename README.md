@@ -1,6 +1,6 @@
 # LOWTIDE
 
-[![ci](https://github.com/jmakwana0x1/LowTide/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jmakwana0x1/LowTide/actions/workflows/ci.yml)
+
 
 A Uniswap v4 hook for the UHI11 Hookathon. Theme: Active Management and Curated Liquidity.
 
