@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.18, 2026-12-01. Status: normative.
+Version 1.1.19, 2026-12-01. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -254,7 +254,7 @@ struct Receipt {
     uint128 earned1;              // settled earnings, token1 (ask side), gross of forfeits
     uint128 suppliedBid;          // sum of bid contributions over entries with w_bid > 0
     uint128 suppliedAsk;          // sum of ask contributions over entries with w_ask > 0
-    uint128 addedInShortfallBid;  // contribution of liquidity added while the bid rate in force > 0 (section 8.5)
+    uint128 addedInShortfallBid;  // contribution of liquidity added while the bid rate in force > 0 (sections 5.3, 8.5)
     uint128 addedInShortfallAsk;
     uint128 withdrawnInShortfallBid; // contribution of aged liquidity removed while the bid rate in force > 0
     uint128 withdrawnInShortfallAsk;
@@ -273,7 +273,7 @@ A sponsor (an issuer or a DAO incentive program) deploys the contract for one po
 
 `floor(ratePerBidDepth * dSuppliedBid / 1e18) + floor(ratePerAskDepth * dSuppliedAsk / 1e18)`
 
-over the receipt's deltas since the snapshot, capped by the remaining budget, and pays zero if the window shows any refund, any forfeit, or any withdrawal during a shortfall. Each claim takes a new snapshot, so windows chain. It reads LOWTIDE only through `IDepthReceipt`. Its purpose is to prove the receipt is a primitive another contract can price against (property E-04).
+over the receipt's deltas since the snapshot, capped by the remaining budget, and pays zero if the window shows any refund, any forfeit, or any withdrawal during a shortfall. Each claim takes a new snapshot, so windows chain. Its errors are named for the broken rule: `NotPositionOwner`, `PositionNotSettled`, `NoWindow` (no window registered) and `WindowOpen(endBlock)`. It reads LOWTIDE only through `IDepthReceipt`. Its purpose is to prove the receipt is a primitive another contract can price against (property E-04).
 
 ## 11. Hook permissions
 
