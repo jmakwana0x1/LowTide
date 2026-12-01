@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.21, 2026-12-01. Status: normative.
+Version 1.1.22, 2026-12-01. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -54,6 +54,7 @@ LOWTIDE is a Uniswap v4 hook that makes executable depth the unit of both price 
 | `PIPS` | 1,000,000 | Rate denominator. |
 | `EXPIRY_PER_OPEN` | 8 | Young lots the open expires from the FIFO queue (section 8.1). A permissionless `expire(poolId, n)` catches up the rest. |
 | `POINTER_WORDS_PER_OPEN` | 32 | Bitmap words the open moves the young pointer across (section 8.3). A permissionless `advancePointer(poolId, words)` finishes a longer move. |
+| `POINTER_CROSSINGS_PER_OPEN` | 256 | Initialized ticks the open's pointer move crosses at most, alongside the word bound, so gas stays bounded on a dense book (section 8.3). |
 
 ### 2.3 Pool registration
 
@@ -103,11 +104,11 @@ If a walk reports `anchorMismatch`, `exhausted` or `capped`, the side's rate for
 
 ### 5.1 Withheld depth
 
-When aged liquidity `x` leaves a position at block `b`, `W_s += c(x, range, b, s)` for both sides, measured at block `b`'s open price. Young liquidity never adds to `W` (section 8 prices it instead). Effect: an aged withdrawal leaves priced depth unchanged at the price where it happened, so withdrawals alone never switch the surcharge on (property R-04).
+When aged liquidity `x` leaves a position at block `b`, `W_s += c(x, range, b, s)` for both sides, measured at block `b`'s open price. Young liquidity never adds to `W` (section 8 prices it instead). Every add consumes `W`: when liquidity `x` is added at block `b`, `W_s = max(W_s(b) - c(x, range, b, s), 0)` for both sides, rebased at `b` as section 5.2 rebases a withdrawal. Withheld depth stands for depth that left and has not come back; depth that comes back, from any position, is counted once, in `D`, never also in `W`. Effect: an aged withdrawal leaves priced depth unchanged at the price where it happened, so withdrawals alone never switch the surcharge on (property R-04), and removing and re-adding the same depth never inflates priced depth (property R-08).
 
 ### 5.2 Decay
 
-Withheld depth is stored per side as `(W0, b0)` and written only when aged liquidity is withdrawn. Its value at block `b` is
+Withheld depth is stored per side as `(W0, b0)` and written only by liquidity changes: aged withdrawals add to it, adds consume it. Its value at block `b` is
 
 `W(b) = W0 * expWad(-ceil((b - b0) * LN2_WAD_UP / H)) / 1e18`
 
@@ -208,7 +209,7 @@ The young draw is priced per block as one amount, so a removal costs one evaluat
 
 The refund prices the discount young liquidity created, alone and together, measured where that liquidity is at each block's open, so neither splitting a spoof into lots that each look harmless nor placing lots outside the band and letting the price reach them lowers what it pays back (property X-06).
 
-**Young depth.** At each open of block `q`, the young pointer moves from the tick it last reached toward the current `slot0` tick across the initialized ticks of the pool's own bitmap, applying each tick's `youngNet`, and reads at most `POINTER_WORDS_PER_OPEN` bitmap words. When the young book is empty (no unexpired lots; the queue is current), young liquidity is zero everywhere, so the pointer moves to the open's `slot0` tick with `active = 0` at no cost and with no crossings. When the move does not reach the open's tick, the pointer lags: it keeps the tick it reached, and the open stores `Yhat_s(q) = D_s(q)` on both sides, which overstates `Yhat`, the safe direction (section 8.4), without walking the ghost book; the next open, or a permissionless `advancePointer(poolId, words)`, continues the move. No open's gas grows with the distance the price moved. A `FULL` walk then reads `youngNet` at each of its steps and accumulates `Yhat_s(q)`, the ghost book's depth from `p_q` to `e_s(q)` with v4's amount formulas rounded **down** per step, and stores it in record `q`. The ghost book is a subset of the pool's liquidity and its walk rounds down where the meter rounds up, so `Yhat_s(q) <= D_s(q) <= P_s(q)`. A lot counts in `Yhat_s(q)` exactly when it was added before `q`, has not been removed, and has not been expired.
+**Young depth.** At each open of block `q`, the young pointer moves from the tick it last reached toward the current `slot0` tick across the initialized ticks of the pool's own bitmap, applying each tick's `youngNet`, and reads at most `POINTER_WORDS_PER_OPEN` distinct bitmap words and crosses at most `POINTER_CROSSINGS_PER_OPEN` initialized ticks. Several initialized ticks in one word cost one word, so a few dust positions cannot force a lag; a lag needs a move across more than `POINTER_WORDS_PER_OPEN` words or more than `POINTER_CROSSINGS_PER_OPEN` initialized ticks since the last open. When the young book is empty (no unexpired lots; the queue is current), young liquidity is zero everywhere, so the pointer moves to the open's `slot0` tick with `active = 0` at no cost and with no crossings. When the move does not reach the open's tick, the pointer lags: it keeps the tick it reached, and the open stores `Yhat_s(q) = D_s(q)` on both sides, which overstates `Yhat`, the safe direction (section 8.4), without walking the ghost book; the next open, or a permissionless `advancePointer(poolId, words)`, continues the move. No open's gas grows with the distance the price moved. A `FULL` walk then reads `youngNet` at each of its steps and accumulates `Yhat_s(q)`, the ghost book's depth from `p_q` to `e_s(q)` with v4's amount formulas rounded **down** per step, and stores it in record `q`. The ghost book is a subset of the pool's liquidity and its walk rounds down where the meter rounds up, so `Yhat_s(q) <= D_s(q) <= P_s(q)`. A lot counts in `Yhat_s(q)` exactly when it was added before `q`, has not been removed, and has not been expired.
 
 **Per block.** For a ring record `q`, a side `s` whose depth at `q` was exact, and the removal's young amount `x = Y_q` present at `q`'s open (section 8.2) on `range`:
 
@@ -250,6 +251,7 @@ struct Receipt {
     uint64 firstBlock;            // block of the position's first add
     uint64 lastChangeBlock;       // block of the latest liquidity change
     uint32 entriesPresent;        // entries in which the position had nonzero contribution
+    uint32 youngExits;            // removals that drew any young liquidity (section 8.1), priced or not
     uint128 earned0;              // settled earnings, token0 (bid side), gross of forfeits
     uint128 earned1;              // settled earnings, token1 (ask side), gross of forfeits
     uint128 suppliedBid;          // sum of bid contributions over entries with w_bid > 0
@@ -273,7 +275,7 @@ A sponsor (an issuer or a DAO incentive program) deploys the contract for one po
 
 `floor(ratePerBidDepth * dSuppliedBid / 1e18) + floor(ratePerAskDepth * dSuppliedAsk / 1e18)`
 
-over the receipt's deltas since the snapshot, each side saturating at the remaining budget before the sum is capped by it, and pays zero if the window shows any refund, any forfeit, or any withdrawal during a shortfall. Each claim takes a new snapshot, so windows chain. `fund` credits the budget with what the contract actually received. `windowBlocks` is at most `2^32` and each rate at most `2^128`; supplied depth deltas are below `2^128`, so no payout product overflows and the per-side saturation is a plain minimum. Its errors are named for the broken rule: `NotPositionOwner`, `PositionNotSettled`, `PositionYoung`, `NoWindow` (no window registered), `WindowOpen(endBlock)`, `WindowTooLong` and `RateTooHigh`. It reads LOWTIDE only through `IDepthReceipt`. Its purpose is to prove the receipt is a primitive another contract can price against (property E-04).
+over the receipt's deltas since the snapshot, each side saturating at the remaining budget before the sum is capped by it, and pays zero if the window shows any refund, any forfeit, any withdrawal during a shortfall, or any young exit (`youngExits`), even one whose forfeit floored to zero. Each claim takes a new snapshot, so windows chain. `fund` credits the budget with what the contract actually received. `windowBlocks` is at most `2^32` and each rate at most `2^128`; supplied depth deltas are below `2^128`, so no payout product overflows and the per-side saturation is a plain minimum. Its errors are named for the broken rule: `NotPositionOwner`, `PositionNotSettled`, `PositionYoung`, `NoWindow` (no window registered), `WindowOpen(endBlock)`, `WindowTooLong` and `RateTooHigh`. It reads LOWTIDE only through `IDepthReceipt`. Its purpose is to prove the receipt is a primitive another contract can price against (property E-04).
 
 ## 11. Hook permissions
 
@@ -341,6 +343,8 @@ Bunni v2 lost about $8.4M in September 2025 to rounding directions that were saf
 13. A forfeit's claimed part is taken from whoever removes the young liquidity (section 8.2). A PositionManager position sold while young carries its seller's claimed earnings: the buyer's young exit pays them back. A forfeit larger than the removal's principal is waived above the principal.
 14. `ReceiptGatedIncentives` has no sponsor withdrawal: a budget once funded is spent only on claims. A sponsor that wants an exit funds in tranches.
 15. `ReceiptGatedIncentives` keys a window by position, not by owner: a PositionManager NFT sold mid-window passes the whole window to the buyer, who claims it. Owners claim before they sell.
+16. `ReceiptGatedIncentives` pays per entry in which the position supplied depth, and anyone can create an entry on a short side with a dust swap; the budget is then spent at a pace the caller picks rather than organic flow, pro rata to every registered position. It is a pacing effect, not a transfer: no position earns more per unit of depth than another.
+17. A removal that draws on a long unexpired backlog of its position's matured lots walks them all; the permissionless `expire` clears the backlog in pages. A young removal at `k = 256` with a record in every block reads 256 ring records, several million gas (gas row `youngRemovalAtK`, at the default `k`).
 
 ## 15. Amending this spec
 

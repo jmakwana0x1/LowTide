@@ -10,6 +10,7 @@ rationals floored once (SPEC 13 "Contribution"), and each earning is floor(c * w
                                           SPEC 7.1, summed over entries, per side
     supplied(entries, lower, upper, history, band_bps)
                                           SPEC 9: contributions summed over entries with w > 0, per side
+    withheld_after_add(w_at_b, c)         SPEC 5.1: an add consumes withheld depth by its contribution, floored at 0
 """
 from __future__ import annotations
 
@@ -71,6 +72,13 @@ def supplied(entries: list[tuple[int, int, int, int]], lower: int, upper: int, h
     return s_bid, s_ask
 
 
+def withheld_after_add(w_at_b: int, contribution: int) -> int:
+    """SPEC 5.1: withheld depth of one side after an add whose contribution on that side, at the add's block, is
+    `contribution`; `w_at_b` is the decayed value at that block (SPEC 5.2). Depth that comes back is counted once,
+    in D, so it leaves W; W never goes below zero (property R-08)."""
+    return max(w_at_b - contribution, 0)
+
+
 def _self_check() -> None:
     # Appendix B.3: surcharge 20 over depth 60,000 pays contributions 40,000 and 20,000 13 and 6, dust 1.
     w = entry_rate(20, 60_000)
@@ -78,6 +86,10 @@ def _self_check() -> None:
     assert liquidity_at_open([(5, 7), (9, 0)], 5) == 0
     assert liquidity_at_open([(5, 7), (9, 0)], 6) == 7
     assert liquidity_at_open([(5, 7), (9, 0)], 10) == 0
+    # SPEC 5.1: a re-add of the withdrawn 30,000 clears W; a larger add floors it at zero; a smaller one leaves the rest.
+    assert withheld_after_add(30_000, 30_000) == 0
+    assert withheld_after_add(30_000, 50_000) == 0
+    assert withheld_after_add(30_000, 10_000) == 20_000
 
 
 if __name__ == "__main__":
