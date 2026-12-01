@@ -17,8 +17,9 @@ src/
     Withheld.sol                  W accrual and exponential half-life decay (SPEC 5.1, 5.2)
     BlockOpen.sol                 The open: close, measure, price, store (SPEC 3)
     EntryLog.sol                  Entry append and read, block close (SPEC 3 step 1, SPEC 7)
+    GhostBook.sol                 Ghost book of unexpired lots: youngNet, pointer, expiry queue, Yhat walk (SPEC 8.1, 8.3)
     PositionLedger.sol            Segments, lots on add, settlement, receipts (SPEC 7, 8.1, 9)
-    ExitPricing.sol               Lot draw, forfeits, forfeited depth, withheld accrual; refunds from P5b (SPEC 8)
+    ExitPricing.sol               Lot draw, forfeits, refunds and conversion, forfeited depth, withheld accrual (SPEC 8)
   types/
     LowtideTypes.sol              Side, PoolConfig, OpenState, BlockRecord, Entry, Segment, Lot, Receipt
   periphery/
@@ -53,12 +54,12 @@ Per pool, keyed by `PoolId`:
 | Item | Shape | Written | Read |
 |---|---|---|---|
 | `config` | `PoolConfig` (3 slots) | `createPool` | every open |
-| `open` | `OpenState` (5 slots) | open, swaps | swaps, LP callbacks |
+| `open` | `OpenState` (6 slots; `flags` gains `FLAG_RAISED_*` and `X` grows when a young exit raises the block's rate, SPEC 5.3) | open, swaps, young exits | swaps, LP callbacks |
 | `withheld` | `{uint128 bid, uint128 ask, uint64 lastBlock}` | aged removals only (SPEC 5.2: the open never writes it back) | open |
-| `ring[256]` | `BlockRecord` (4 slots: `uint48` block, safe for about 8.9 million years of 1-second blocks, `uint160` `p_b`, `uint40` entry index and `uint8` flags; then `P`, `V` and `Yhat` as `uint128` pairs per side) | open and swaps while young lots exist | exit pricing |
-| `youngNet[tick]` | `int128` ghost book of young liquidity (SPEC 8.1) | adds, removals, expiries | open (pointer move and ghost walk) |
-| `youngPointer` | `{int24 tick, uint160 sqrtPriceX96, uint128 active}` young liquidity active at the last open's `slot0` tick | open, adds, removals, expiries | open |
-| `expiryQueue` | FIFO of `{positionKey, lotIndex}` with head and tail | adds, open, `expire` | open, `expire` |
+| `ring[256]` | `BlockRecord` (5 slots: `uint48` block, safe for about 8.9 million years of 1-second blocks, `uint160` `p_b`, `uint40` entry index and `uint8` flags; then `P`, `V`, `Yhat` and `F` as `uint128` pairs per side) | open and swaps while young lots exist | exit pricing |
+| `ghost.youngNet[tick]` | `int128` ghost book of unexpired lots (SPEC 8.1) | adds, removals, expiries | open (pointer move and ghost walk) |
+| `ghost` header | one slot: `int24 pointerTick` (the tick the pointer reached), `uint40 head`, `uint40 tail`, `uint128 active` (unexpired liquidity active at `pointerTick`) | open, adds, removals, expiries, `advancePointer` | open |
+| `ghost.queue[index]` | FIFO of `LotRef{ledgerId, lotIndex, tickLower, tickUpper, addBlock}` (2 slots each) at `[head, tail)` | adds, open, `expire` | open, `expire` |
 | `youngUntil` | `uint64` | adds | open |
 | `entries[]` | `Entry` (3 slots each) | close of a surcharged block | settlement, forfeits |
 | `EXACT_IN_FEE_SLOT` | one transient slot (EIP-1153) | `beforeSwap` of a charged exact-input swap | `afterSwap` of the same swap, which clears it |
@@ -71,7 +72,7 @@ Per position, keyed by the v4 position key `keccak256(sender, tickLower, tickUpp
 | `cursor` | `uint64` next entry index | settlement | settlement |
 | `owed` | `uint128 owed0, uint128 owed1` | settlement, forfeits, claims | claims |
 | `segments[]` | `Segment` (1 slot each) | every change | settlement, forfeits |
-| `lots[]` | `Lot` (1 slot each, stable index, kept until expired) | adds, removals, expiries | removals, expiries |
+| `lots` | `LotBook{Lot[] lots, firstLive}` (1 slot per lot plus 1; lots below `firstLive` are expired) | adds, removals, expiries | removals, expiries |
 | `receipt` | `Receipt` (7 slots) | callbacks, settlement | views, consumers |
 
 ## 4. Call flows
@@ -155,7 +156,8 @@ flowchart TD
 | Later swap, no surcharge | 1 to 2 warm reads | publish actual |
 | Surcharged swap | fee math, ERC-6909 mint, two counters | publish actual |
 | Aged removal | lot match, two closed forms, segment | publish actual |
-| First call of a block with young lots | the ghost walk (one extra read per step) plus young-pointer crossings since the last open plus up to `EXPIRY_PER_OPEN` expiries; published with and without young lots | publish actual |
+| First call of a block with young lots | the ghost walk (one extra read per step) plus young-pointer crossings, at most `POINTER_WORDS_PER_OPEN` bitmap words, plus up to `EXPIRY_PER_OPEN` expiries; published with young lots, with crossings, and capped | publish actual |
+| `advancePointer(poolId, words)` | one bitmap read per word plus one `youngNet` read per initialized tick crossed | publish actual |
 | Young removal | up to `k` = 128 ring records and their entries, plus the ghost-book update; published at `k` and at a short stay | publish actual |
 | `expire(poolId, n)` | per lot: two `youngNet` writes and a queue pop | publish actual |
 | Settlement | per entry: 3 reads, 2 closed forms | publish actual |

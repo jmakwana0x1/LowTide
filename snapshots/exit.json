@@ -1,4 +1,7 @@
 {
-  "agedRemoval": "263434",
-  "youngRemoval": "353656"
+  "agedRemoval": "265973",
+  "expire": "151295",
+  "firstCallPointerCrossings": "542458",
+  "youngRemoval": "490219",
+  "youngRemovalAtK": "5439058"
 }

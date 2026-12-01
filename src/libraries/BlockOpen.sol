@@ -9,11 +9,15 @@ import {ILowtide} from "../interfaces/ILowtide.sol";
 import {
     BlockRecord,
     DeclineReason,
+    EXPIRY_PER_OPEN,
     Entry,
     FLAG_EXACT_BID,
     FLAG_PROVEN_BID,
+    GhostState,
+    LotBook,
     NO_ENTRY,
     OpenState,
+    POINTER_WORDS_PER_OPEN,
     PoolConfig,
     RING_SIZE,
     Side,
@@ -22,6 +26,7 @@ import {
 import {BandEdges} from "./BandEdges.sol";
 import {BandMeter} from "./BandMeter.sol";
 import {EntryLog} from "./EntryLog.sol";
+import {GhostBook} from "./GhostBook.sol";
 import {RateCurve} from "./RateCurve.sol";
 import {Withheld} from "./Withheld.sol";
 
@@ -41,11 +46,13 @@ library BlockOpen {
     /// @param priced `P_s(b) = D + W`, in the same currency, saturated at `2^128 - 1`.
     /// @param rate `r_s(b)`, in pips.
     /// @param flags Exact or proven, in the bid bit positions; zero when declined.
+    /// @param young `Yhat_s(b)`, the ghost book's band depth on a `FULL` walk, in the same currency; zero otherwise.
     struct SidePrice {
         uint128 depth;
         uint128 priced;
         uint24 rate;
         uint8 flags;
+        uint128 young;
     }
 
     /// @notice The pool state an open reads and writes.
@@ -65,21 +72,27 @@ library BlockOpen {
     /// @notice Opens the current block: SPEC 3 steps 1 to 6.
     /// @dev Step 1 closes the previous block into its entry or carries its surcharge (`EntryLog.close`); step 3 reads
     ///      `W` at this block without writing it back (SPEC 5.2); step 4 walks `FULL` while some lot may be young
-    ///      (`block.number < youngUntil`) and `EARLY_STOP` otherwise; step 5 prices each side (`_rate`); step 6 stores
-    ///      the open and, while the ring is active, the block's ring record.
+    ///      (`block.number < youngUntil`) and `EARLY_STOP` otherwise, after expiring up to `EXPIRY_PER_OPEN` matured lots
+    ///      and moving the young pointer to `p_b`, and a `FULL` walk also walks the ghost book for `Yhat` (SPEC 8.3);
+    ///      step 5 prices each side (`_rate`); step 6 stores the open and, while the ring is active, the block's ring
+    ///      record with `Yhat`.
     /// @param a The pool's fixed inputs.
     /// @param cfg The pool's config.
     /// @param openState The pool's open state, overwritten with this block's.
     /// @param withheld The pool's withheld depth.
     /// @param entries The pool's entries.
     /// @param ring The pool's ring of block records.
+    /// @param ghost The pool's ghost book.
+    /// @param books Every position's lots, by ledger id.
     function open(
         OpenArgs memory a,
         PoolConfig storage cfg,
         OpenState storage openState,
         WithheldState storage withheld,
         Entry[] storage entries,
-        BlockRecord[RING_SIZE] storage ring
+        BlockRecord[RING_SIZE] storage ring,
+        GhostState storage ghost,
+        mapping(bytes32 ledgerId => LotBook book) storage books
     ) external {
         // Step 1: close the previous open block; a block with no surcharge closes to nothing.
         (uint128 carryBid, uint128 carryAsk) = (0, 0);
@@ -90,7 +103,11 @@ library BlockOpen {
         (uint160 sqrtPriceX96, int24 tick,,) = a.manager.getSlot0(a.poolId);
         // Step 3: withheld depth at this block, read and never written back (SPEC 5.2).
         (uint256 wBid, uint256 wAsk) = Withheld.valueAt(withheld, block.number, cfg.halfLifeBlocks);
-        // Step 4: FULL while some lot may be young, else EARLY_STOP.
+        // Step 4: expire matured lots and move the young pointer, then walk FULL while some lot may be young, else
+        // EARLY_STOP.
+        GhostBook.expireMatured(ghost, books, EXPIRY_PER_OPEN, cfg.minStayBlocks);
+        bool reached =
+            GhostBook.movePointer(ghost, a.manager, a.poolId, a.tickSpacing, tick, POINTER_WORDS_PER_OPEN);
         bool full = block.number < a.youngUntil;
         (uint160 eBid, uint160 eAsk) = BandEdges._bandEdges(sqrtPriceX96, cfg.bandBps);
         BandMeter.WalkParams memory params = BandMeter.WalkParams({
@@ -107,6 +124,16 @@ library BlockOpen {
         params.sqrtPriceTargetX96 = eAsk;
         params.depthTarget = full ? 0 : _earlyStopTarget(cfg.targetAsk, cfg.thresholdBps, wAsk);
         SidePrice memory ask = _rate(a.poolId, Side.ASK, _measureBand(a, params), wAsk, cfg.targetAsk, cfg);
+        if (full) {
+            // A lagging pointer cannot walk the ghost book from this open's price, so Yhat = D on both sides: an
+            // overstatement, the safe direction (SPEC 8.3, 8.4).
+            (bid.young, ask.young) = reached
+                ? (
+                    _young(ghost, a, sqrtPriceX96, tick, eBid, bid.depth),
+                    _young(ghost, a, sqrtPriceX96, tick, eAsk, ask.depth)
+                )
+                : (bid.depth, ask.depth);
+        }
         // Step 6: store the open and, while the ring is active, the block's ring record.
         _storeOpen(a.poolId, openState, ring, sqrtPriceX96, bid, ask, full, carryBid, carryAsk);
     }
@@ -163,8 +190,12 @@ library BlockOpen {
                 pricedAsk: ask.priced,
                 volumeBid: 0,
                 volumeAsk: 0,
-                youngBid: 0,
-                youngAsk: 0
+                youngBid: bid.young,
+                youngAsk: ask.young,
+                feesBid: 0,
+                feesAsk: 0,
+                forfeitedBid: 0,
+                forfeitedAsk: 0
             });
         }
         // The only external calls before this event are view extsload reads of the PoolManager, which cannot
@@ -181,6 +212,35 @@ library BlockOpen {
             bid.rate,
             ask.rate
         );
+    }
+
+    /// @notice The ghost book's depth on one side of the band, `Yhat_s(b)`, saturated to `uint128`; `D` when the ghost
+    ///         walk could not finish.
+    /// @dev SPEC 8.3 through `GhostBook.walkYoung`. `Yhat <= D < 2^128` on a consistent book; saturating keeps the
+    ///      cast safe regardless. A ghost walk follows the meter's own steps, so on an exact side it always finishes;
+    ///      if it ever stopped at `MAX_WALK_STEPS`, the open stores `D`, an overstatement, never a partial walk.
+    /// @param ghost The pool's ghost book, its pointer already at this open.
+    /// @param a The pool's fixed inputs.
+    /// @param sqrtPriceX96 The open price, as sqrtPriceX96.
+    /// @param tick The open's `slot0` tick.
+    /// @param edge The band edge, as sqrtPriceX96.
+    /// @param depth The side's measured depth `D`, in its input currency.
+    /// @return The young depth, in the side's input currency.
+    function _young(
+        GhostState storage ghost,
+        OpenArgs memory a,
+        uint160 sqrtPriceX96,
+        int24 tick,
+        uint160 edge,
+        uint128 depth
+    ) private view returns (uint128) {
+        (uint256 y, bool complete) = GhostBook.walkYoung(
+            ghost, a.manager, a.poolId, a.tickSpacing, sqrtPriceX96, tick, edge
+        );
+        if (!complete) return depth;
+        // Capped at 2^128 - 1 first, so the cast is safe.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return uint128(y > type(uint128).max ? type(uint128).max : y);
     }
 
     /// @notice Walks one side of the band from the open price to its edge through the live tick book.

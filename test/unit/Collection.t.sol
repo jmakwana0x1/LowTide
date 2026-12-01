@@ -230,7 +230,7 @@ contract CollectionTest is Books {
     }
 
     /// @notice Property C-03, SPEC 6.3: while the ring is active, the ring record's `V_s` gains each swap's net
-    ///         input on its side, surcharged or not.
+    ///         input on its side, surcharged or not, and `F_s` gains exactly each fee.
     function test_C03_ringVolumeRecordsNetInput() public {
         _addPosition(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, DUST);
         vm.roll(vm.getBlockNumber() + 1);
@@ -242,6 +242,9 @@ contract CollectionTest is Books {
         assertEq(rec.blockNumber, vm.getBlockNumber(), "premise: the ring is active");
         assertEq(rec.volumeAsk, ask.poolIn, "V_ask is the surcharged swap's net input");
         assertEq(rec.volumeBid, bid.poolIn, "V_bid is the healthy swap's net input");
+        assertGt(ask.claims, 0, "premise: the ask swap was surcharged");
+        assertEq(rec.feesAsk, ask.claims, "F_ask is the fee the hook's claims rose by");
+        assertEq(rec.feesBid, 0, "F_bid stays zero: the healthy swap paid nothing");
     }
 
     // ------------------------------------------------------------------------------------------------ C-05

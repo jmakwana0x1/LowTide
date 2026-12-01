@@ -5,7 +5,7 @@ pragma solidity 0.8.26;
 //   _configs     mapping(PoolId => PoolConfig), 3 slots per pool         SPEC 2.1, 2.3. Written once by `createPool`.
 //   _opens       mapping(PoolId => OpenState), 6 slots per pool          SPEC 3 step 6. Written by `_openBlock`.
 //   _withheld    mapping(PoolId => WithheldState), 2 slots per pool      SPEC 5.1, 5.2. Read by `_openBlock` only.
-//   _ring        mapping(PoolId => BlockRecord[256]), 4 slots per record SPEC 3 step 6. Written while the ring is active.
+//   _ring        mapping(PoolId => BlockRecord[256]), 6 slots per record SPEC 3 step 6, 6.3, 8.3. Written while the ring is active.
 //   _youngUntil  mapping(PoolId => uint64), 1 slot per pool              SPEC 3 step 4, 8.1. Written by adds.
 //   transient    EXACT_IN_FEE_SLOT, 1 transient slot                     SPEC 6.1, 6.3. The exact-input fee, carried from
 //                                                                        `beforeSwap` to `afterSwap` of one swap, then cleared.
@@ -14,10 +14,11 @@ pragma solidity 0.8.26;
 //   _segments    mapping(ledgerId => Segment[]), 1 slot per segment      SPEC 7.2. Appended by liquidity changes.
 //   _cursors     mapping(ledgerId => LedgerCursor), 1 slot per position  SPEC 7.3. Advanced by settlement.
 //   _owed        mapping(ledgerId => Owed), 1 slot per position          SPEC 7.3, 7.4. Credited by settle, zeroed by claim.
-//   _currencies  mapping(PoolId => PoolCurrencies), 2 slots per pool     SPEC 7.4. Written once by `createPool`.
+//   _currencies  mapping(PoolId => PoolCurrencies), 2 slots per pool     SPEC 7.4, 8.3. Currencies and tick spacing, once by `createPool`.
 //   transient    OpenZeppelin ReentrancyGuardTransient slot              SPEC 7.4, S-05. Held for the length of `claim`.
-//   _lots        mapping(ledgerId => Lot[]), 1 slot per lot              SPEC 8.1. Appended by adds, drawn by removals.
+//   _lots        mapping(ledgerId => LotBook), 1 slot per lot plus 1     SPEC 8.1. Appended by adds, drawn by removals, expired in order.
 //   _receipts    mapping(ledgerId => Receipt), 7 slots per position      SPEC 9. Cumulative, never decreasing.
+//   _ghost       mapping(PoolId => GhostState), 1 slot plus mappings     SPEC 8.1, 8.3. Header (pointer, head, tail, active); youngNet; queue, 2 slots per lot.
 //   ledgerId is keccak256(abi.encode(poolId, positionKey)): v4 position keys are unique only within a pool.
 
 import {BaseHook} from "@openzeppelin/uniswap-hooks/src/base/BaseHook.sol";
@@ -50,6 +51,7 @@ import {BandMeter} from "./libraries/BandMeter.sol";
 import {BlockOpen} from "./libraries/BlockOpen.sol";
 import {EntryLog} from "./libraries/EntryLog.sol";
 import {ExitPricing} from "./libraries/ExitPricing.sol";
+import {GhostBook} from "./libraries/GhostBook.sol";
 import {PositionLedger} from "./libraries/PositionLedger.sol";
 import {RateCurve} from "./libraries/RateCurve.sol";
 import {Withheld as WithheldLib} from "./libraries/Withheld.sol";
@@ -61,8 +63,11 @@ import {
     FLAG_EXACT_ASK,
     FLAG_EXACT_BID,
     FLAG_PROVEN_BID,
+    FLAG_RAISED_ASK,
+    FLAG_RAISED_BID,
+    GhostState,
     LedgerCursor,
-    Lot,
+    LotBook,
     MAX_BAND_BPS,
     MAX_HALF_LIFE_BLOCKS,
     MAX_MAX_RATE_PIPS,
@@ -157,8 +162,11 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     /// @notice Each registered pool's currencies, recorded at `createPool`, which claims pay out in.
     mapping(PoolId poolId => PoolCurrencies currencies) internal _currencies;
 
-    /// @notice Each position's lots, one per block with an add, oldest first (SPEC 8.1).
-    mapping(bytes32 ledgerId => Lot[] lots) internal _lots;
+    /// @notice Each position's lots, one per block with an add, oldest first, and its oldest unexpired lot (SPEC 8.1).
+    mapping(bytes32 ledgerId => LotBook book) internal _lots;
+
+    /// @notice Each pool's ghost book of unexpired lots: `youngNet`, the young pointer and the expiry queue (SPEC 8.1).
+    mapping(PoolId poolId => GhostState ghost) internal _ghost;
 
     /// @notice Each position's receipt (SPEC 9).
     mapping(bytes32 ledgerId => Receipt receipt) internal _receipts;
@@ -269,6 +277,33 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
         return _entries[poolId][index];
     }
 
+    /// @inheritdoc ILowtide
+    function expire(PoolId poolId, uint256 n) external returns (uint256 expired) {
+        expired = GhostBook.expire(_ghost[poolId], _lots, n, _configs[poolId].minStayBlocks);
+    }
+
+    /// @inheritdoc ILowtide
+    function advancePointer(PoolId poolId, uint256 words) external returns (bool reached) {
+        reached = GhostBook.advancePointer(
+            _ghost[poolId], poolManager, poolId, _currencies[poolId].tickSpacing, words
+        );
+    }
+
+    /// @inheritdoc ILowtide
+    function ghostOf(PoolId poolId)
+        external
+        view
+        returns (int24 pointerTick, uint128 active, uint256 head, uint256 queued)
+    {
+        GhostState storage g = _ghost[poolId];
+        (pointerTick, active, head, queued) = (g.pointerTick, g.active, g.head, g.tail);
+    }
+
+    /// @inheritdoc ILowtide
+    function youngNetAt(PoolId poolId, int24 tick) external view returns (int128) {
+        return _ghost[poolId].youngNet[tick];
+    }
+
     /// @inheritdoc IDepthReceipt
     function receiptOf(PoolId poolId, bytes32 positionKey) external view returns (Receipt memory) {
         return _receipts[_ledgerId(poolId, positionKey)];
@@ -313,7 +348,9 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
         // SPEC 2.1: the curator defaults to the caller. It holds no privileges in v1, so this is a record only.
         if (stored.curator == address(0)) stored.curator = msg.sender;
         _configs[poolId] = stored;
-        _currencies[poolId] = PoolCurrencies({currency0: key.currency0, currency1: key.currency1});
+        _currencies[poolId] = PoolCurrencies({
+            currency0: key.currency0, currency1: key.currency1, tickSpacing: key.tickSpacing
+        });
         // forge-lint: disable-next-line(reentrancy-events) false positive: no external call precedes this line.
         emit PoolRegistered(poolId, stored.curator, stored);
 
@@ -571,7 +608,9 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
             _opens[poolId],
             _withheld[poolId],
             _entries[poolId],
-            _ring[poolId]
+            _ring[poolId],
+            _ghost[poolId],
+            _lots
         );
     }
 
@@ -594,8 +633,14 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
         // forge-lint: disable-next-line(weak-prng)
         BlockRecord storage rec = _ring[poolId][block.number % RING_SIZE];
         if (rec.blockNumber == block.number) {
-            if (side == Side.BID) rec.volumeBid = _saturatingAdd(rec.volumeBid, netIn);
-            else rec.volumeAsk = _saturatingAdd(rec.volumeAsk, netIn);
+            // F_s gains exactly each fee (SPEC 6.3), so a refund prices what takers actually paid (SPEC 8.3).
+            if (side == Side.BID) {
+                rec.volumeBid = _saturatingAdd(rec.volumeBid, netIn);
+                if (fee != 0) rec.feesBid = _saturatingAdd(rec.feesBid, fee);
+            } else {
+                rec.volumeAsk = _saturatingAdd(rec.volumeAsk, netIn);
+                if (fee != 0) rec.feesAsk = _saturatingAdd(rec.feesAsk, fee);
+            }
         }
         // The swap's only external calls before this event are the PoolManager's mint and view reads, neither of
         // which calls back into this hook.
@@ -603,15 +648,43 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
         if (fee != 0) emit Surcharged(poolId, side, sender, netIn, fee);
     }
 
-    /// @notice The rate stored at this block's open for the side a swap consumes.
-    /// @dev SPEC 5.3: `r_bid` applies only to `zeroForOne` swaps, `r_ask` only to `oneForZero` swaps (C-01). Called
-    ///      after `_openBlock`, so the stored open is this block's.
+    /// @notice The rate a swap on one side pays now: the open's rate, raised by young exits earlier in the block.
+    /// @dev SPEC 5.3 "Within the block": `r_bid` applies only to `zeroForOne` swaps, `r_ask` only to `oneForZero` swaps
+    ///      (C-01). Once a young exit has set the side's `FLAG_RAISED_*` bit, the side pays `rate(max(P - X, 0))`,
+    ///      floored, with `X` the block's forfeited depth (R-03). Only an exact side is ever raised, so a declined side
+    ///      stays at zero. Called after `_openBlock`, so the stored open is this block's; the bit lives in the slot the
+    ///      rate is read from, so an unraised swap pays no extra read.
     /// @param poolId The pool.
     /// @param zeroForOne The swap's direction.
     /// @return The side's rate, in pips.
     function _rateFor(PoolId poolId, bool zeroForOne) internal view returns (uint24) {
         OpenState storage open = _opens[poolId];
-        return zeroForOne ? open.rateBid : open.rateAsk;
+        uint8 flags = open.flags;
+        if (zeroForOne) {
+            if (flags & FLAG_RAISED_BID == 0 || flags & FLAG_EXACT_BID == 0) return open.rateBid;
+            return
+                _raisedRate(open.pricedBid, open.forfeitedBid, _configs[poolId].targetBid, _configs[poolId]);
+        }
+        if (flags & FLAG_RAISED_ASK == 0 || flags & FLAG_EXACT_ASK == 0) return open.rateAsk;
+        return _raisedRate(open.pricedAsk, open.forfeitedAsk, _configs[poolId].targetAsk, _configs[poolId]);
+    }
+
+    /// @notice `rate(max(P - X, 0))`, SPEC 5.3's floored ramp on the priced depth less the forfeited depth.
+    /// @dev Rounds down (SPEC 13, "Rate"), as at the open. `X` grows only within a block, so the result never falls below
+    ///      the open's rate (R-03).
+    /// @param priced `P_s(b)`, in the side's input currency.
+    /// @param forfeited `X_s(b)`, in the same currency.
+    /// @param target The side's target, in the same currency.
+    /// @param cfg The pool's config.
+    /// @return The raised rate, in pips.
+    function _raisedRate(uint256 priced, uint256 forfeited, uint128 target, PoolConfig storage cfg)
+        internal
+        view
+        returns (uint24)
+    {
+        return RateCurve.rate(
+            priced > forfeited ? priced - forfeited : 0, target, cfg.thresholdBps, cfg.maxRatePips
+        );
     }
 
     /// @notice The input currency of a swap: `currency0` for the bid side, `currency1` for the ask side.
@@ -774,13 +847,17 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
         PositionLedger.recordAdd(
             _lots[id],
             _receipts[id],
-            added,
-            open.rateBid,
-            open.rateAsk,
-            params.tickLower,
-            params.tickUpper,
-            open.sqrtPriceX96,
-            _configs[poolId].bandBps
+            _ghost[poolId],
+            PositionLedger.AddArgs({
+                ledgerId: id,
+                added: added,
+                rateBid: open.rateBid,
+                rateAsk: open.rateAsk,
+                tickLower: params.tickLower,
+                tickUpper: params.tickUpper,
+                sqrtPriceX96: open.sqrtPriceX96,
+                bandBps: _configs[poolId].bandBps
+            })
         );
     }
 
@@ -820,7 +897,11 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
             withdrawn1: principal.amount1(),
             bandBps: cfg.bandBps,
             minStay: cfg.minStayBlocks,
-            halfLife: cfg.halfLifeBlocks
+            halfLife: cfg.halfLifeBlocks,
+            thresholdBps: cfg.thresholdBps,
+            maxRatePips: cfg.maxRatePips,
+            targetBid: cfg.targetBid,
+            targetAsk: cfg.targetAsk
         });
         (uint256 take0, uint256 take1) = ExitPricing.priceExit(
             a,
@@ -832,7 +913,8 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
             _entries[poolId],
             _ring[poolId],
             _opens[poolId],
-            _withheld[poolId]
+            _withheld[poolId],
+            _ghost[poolId]
         );
         // Each take is at most the withdrawn amount in its currency, a positive int128, so the casts are safe.
         // forge-lint: disable-next-line(unsafe-typecast)

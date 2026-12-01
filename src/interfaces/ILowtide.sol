@@ -239,4 +239,37 @@ interface ILowtide {
     /// @param index The entry's index.
     /// @return The entry.
     function entryAt(PoolId poolId, uint256 index) external view returns (Entry memory);
+
+    /// @notice Expires up to `n` matured lots of a pool from the head of its FIFO queue (SPEC 8.1).
+    /// @dev Permissionless. Each open already expires up to `EXPIRY_PER_OPEN`; this catches up a backlog, which can
+    ///      only overstate `Yhat` meanwhile.
+    /// @param poolId The v4 pool id.
+    /// @param n Most lots to expire.
+    /// @return expired Lots expired.
+    function expire(PoolId poolId, uint256 n) external returns (uint256 expired);
+
+    /// @notice Continues a lagging young pointer's move toward the pool's current price (SPEC 8.3).
+    /// @dev Permissionless. Each open moves the pointer at most `POINTER_WORDS_PER_OPEN` bitmap words and, while it lags,
+    ///      stores `Yhat = D`; this finishes a longer move in pages.
+    /// @param poolId The v4 pool id.
+    /// @param words Most bitmap words to read.
+    /// @return reached Whether the pointer reached the current price's tick.
+    function advancePointer(PoolId poolId, uint256 words) external returns (bool reached);
+
+    /// @notice Returns a pool's young pointer and expiry queue (SPEC 8.1, 8.3).
+    /// @param poolId The v4 pool id.
+    /// @return pointerTick The tick the young pointer reached: the last open's `slot0` tick, unless it lags (SPEC 8.3).
+    /// @return active Unexpired lots' liquidity active at `pointerTick`, in liquidity units.
+    /// @return head Index of the next lot to expire.
+    /// @return queued Lots ever queued.
+    function ghostOf(PoolId poolId)
+        external
+        view
+        returns (int24 pointerTick, uint128 active, uint256 head, uint256 queued);
+
+    /// @notice Returns the ghost book's young `liquidityNet` at one tick (SPEC 8.1).
+    /// @param poolId The v4 pool id.
+    /// @param tick The tick.
+    /// @return The young net liquidity, in liquidity units.
+    function youngNetAt(PoolId poolId, int24 tick) external view returns (int128);
 }

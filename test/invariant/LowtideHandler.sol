@@ -9,17 +9,24 @@ import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {Vm} from "forge-std/Vm.sol";
 
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Position as V4Position} from "@uniswap/v4-core/src/libraries/Position.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 
 import {ILowtide} from "../../src/interfaces/ILowtide.sol";
+import {BandEdges} from "../../src/libraries/BandEdges.sol";
+import {BandMeter} from "../../src/libraries/BandMeter.sol";
 import {
     BlockRecord,
+    EXPIRY_PER_OPEN,
     FLAG_EXACT_ASK,
     FLAG_EXACT_BID,
+    FLAG_RAISED_ASK,
+    FLAG_RAISED_BID,
     OpenState,
     Owed,
     PIPS,
+    POINTER_WORDS_PER_OPEN,
     Receipt as DepthReceipt
 } from "../../src/types/LowtideTypes.sol";
 import {Books} from "../utils/Books.sol";
@@ -54,9 +61,16 @@ contract LowtideHandler is Books, ReferenceLedger {
     int256 internal constant SEED_SWAP = 1e21;
     /// @notice Most positions the oracle tracks over a run, live or removed, so every oracle sum stays bounded.
     uint256 internal constant MAX_TRACKED = 48;
-    /// @notice Tracked slots kept for `addPosition`: the other liquidity actions stop short of them, so no run can fill
-    ///         the oracle with JIT positions and leave the add action with no room (the D-07 and vacuity checks need adds).
+    /// @notice Tracked slots kept for `addPosition`: JIT stops short of them, so no run can fill the oracle with JIT
+    ///         positions and leave the add action with no room (the D-07 and vacuity checks need adds). Separately,
+    ///         `addPosition` and `jit` stop `MAX_SPOOF_PARTS` short of both caps, so `spoofer` always fits once (X-02).
     uint256 internal constant ADD_RESERVE = 16;
+    /// @notice Most positions one spoof is split across (X-06).
+    uint256 internal constant MAX_SPOOF_PARTS = 3;
+    /// @notice Least liquidity of one spoof part, in liquidity units.
+    uint256 internal constant MIN_SPOOF_PART = 1e23;
+    /// @notice Largest spoofer swap, in token1: a tenth of the target.
+    uint256 internal constant MAX_SPOOF_SWAP = 1e22;
     /// @notice Largest settlement page a settler draws, in entries.
     uint256 internal constant MAX_PAGE = 4;
     /// @notice Width of a JIT position, in tick spacings: inside the 2% ask band at any price.
@@ -151,13 +165,14 @@ contract LowtideHandler is Books, ReferenceLedger {
     uint256 public ghost_claims;
     /// @notice JIT rounds.
     uint256 public ghost_jits;
-    /// @notice Taken from withdrawals by young removals (already-claimed forfeits), in token0: collected (SPEC 8.2).
+    /// @notice Taken from withdrawals by young removals (refunds and already-claimed forfeits), in token0: collected
+    ///         (SPEC 8.2, 8.3).
     uint256 public ghost_taken0;
     /// @notice Taken from withdrawals by young removals, in token1.
     uint256 public ghost_taken1;
-    /// @notice Forfeits redistributed into `S` by removals, in token0 (`ExitPriced`).
+    /// @notice Refunds and forfeits redistributed into `S` by removals, in token0 (`ExitPriced`).
     uint256 public ghost_pot0;
-    /// @notice Forfeits redistributed into `S` by removals, in token1.
+    /// @notice Refunds and forfeits redistributed into `S` by removals, in token1.
     uint256 public ghost_pot1;
     /// @notice Aged removals that forfeited or had anything taken; X-03 needs zero.
     uint256 public ghost_agedCharges;
@@ -177,6 +192,32 @@ contract LowtideHandler is Books, ReferenceLedger {
     mapping(bytes32 key => uint256 amount) public claimedOf0;
     /// @notice Claimed per position in token1, for X-04.
     mapping(bytes32 key => uint256 amount) public claimedOf1;
+    /// @notice The last removal's token0 refund, from `ExitPriced`.
+    uint256 internal lastExitRefund0;
+    /// @notice The last removal's token1 refund, from `ExitPriced`.
+    uint256 internal lastExitRefund1;
+    /// @notice The last removal's token0 refund plus forfeit, from `ExitPriced`.
+    uint256 internal lastExitPot0;
+    /// @notice The last removal's token1 refund plus forfeit, from `ExitPriced`.
+    uint256 internal lastExitPot1;
+    /// @notice Swaps that paid a rate below the open's stored rate; R-03 needs zero.
+    uint256 public ghost_rateFalls;
+    /// @notice Swaps in a ring-active block whose ring `F` did not rise by exactly the fee; C-03 needs zero.
+    uint256 public ghost_ringFeeMismatches;
+    /// @notice Keeper calls to `expire` and `advancePointer`.
+    uint256 public ghost_keeperCalls;
+    /// @notice Whether this run's seeded spoof has run.
+    bool internal spoofSeeded;
+    /// @notice Spoofs run.
+    uint256 public ghost_spoofs;
+    /// @notice Spoofs whose saving exceeded what they paid back plus the rounding allowance; X-02 needs zero.
+    uint256 public ghost_spoofProfits;
+    /// @notice The last profiting spoof's saved, paid, gross, parts, `P`, `Yhat` and `V`, for X-02's message.
+    bytes public ghost_lastSpoof;
+    /// @notice Split spoofs whose refunds fell short of the joint share of the whole spoof; X-06 needs zero.
+    uint256 public ghost_jointShortfalls;
+    /// @notice Each tracked position's lot's index in the hook's expiry queue, for X-07.
+    mapping(bytes32 key => uint256 index) public queueIndexOf;
     /// @notice Each tracked position's receipt as last observed, for E-01.
     mapping(bytes32 key => DepthReceipt receipt) internal lastReceipt;
 
@@ -201,11 +242,13 @@ contract LowtideHandler is Books, ReferenceLedger {
     /// @dev The side is a `uint256` seed rather than a `bool`, so no fuzzed calldata fails ABI decoding before the
     ///      handler runs.
     function swapExactIn(uint256 side, uint256 amount) external {
+        _seedSpoof();
         _trade(side & 1 == 1, -int256(bound(amount, 1, MAX_SWAP)));
     }
 
     /// @notice An exact-output swap of 1 to 1e23 on either side: bid when `side` is odd.
     function swapExactOut(uint256 side, uint256 amount) external {
+        _seedSpoof();
         _trade(side & 1 == 1, int256(bound(amount, 1, MAX_SWAP)));
     }
 
@@ -213,7 +256,13 @@ contract LowtideHandler is Books, ReferenceLedger {
 
     /// @notice An aged LP adds a position near the price with liquidity from 1e15 to 1e25.
     function addPosition(uint256 seed) external {
-        if (positions.length >= MAX_POSITIONS || tracked.length >= MAX_TRACKED) return;
+        _seedSpoof();
+        if (
+            positions.length >= MAX_POSITIONS - MAX_SPOOF_PARTS
+                || tracked.length >= MAX_TRACKED - MAX_SPOOF_PARTS
+        ) {
+            return;
+        }
         (, int24 tick,,) = manager.getSlot0(bookId);
         int24 sp = bookKey.tickSpacing;
         int24 lower = tick + int24(int256(bound(seed, 0, uint256(int256(2 * RANGE_SPACINGS))))) * sp
@@ -230,6 +279,7 @@ contract LowtideHandler is Books, ReferenceLedger {
 
     /// @notice An LP removes one live position, whatever entries it has left unsettled (D-07).
     function removePosition(uint256 index) external {
+        _seedSpoof();
         if (positions.length == 0) return;
         _captureOpenStats();
         _removeTracked(bound(index, 0, positions.length - 1));
@@ -237,9 +287,157 @@ contract LowtideHandler is Books, ReferenceLedger {
         _checkReceipts();
     }
 
+    /// @notice A spoofer, alone or split across up to `MAX_SPOOF_PARTS` positions, adds young liquidity just above the
+    ///         price on the short ask at the end of one block, and at the top of the next swaps then withdraws,
+    ///         withdraws then swaps, or withdraws one part, swaps, and withdraws the rest (SPEC 5.3, 8.3, 8.4, X-02,
+    ///         X-06).
+    /// @dev X-02: the discount on its own executed volume, the SPEC 6.2 fee at the counterfactual rate `r(P - c)` less
+    ///      the same at the charged rate (`_spoofTerms`), never exceeds what its removals pay back (refunds plus forfeits, in token1: its range holds token1 only)
+    ///      plus one base unit per swap and per part. X-06: when the ghost book is nonempty, its parts' refunds sum to at
+    ///      least the joint share of the whole spoof, `J * (cup - 1) / Yhat`, less one unit per part. The block's volume
+    ///      is the spoofer's own swap, at most `MAX_SPOOF_SWAP`, so a refund owed is at most 1% of it, below every part's
+    ///      principal (`MIN_SPOOF_PART` over three spacings holds about 9e20 token1): nothing is waived.
+    /// @param seed Size and volume.
+    /// @param split Parts, bounded to `[1, MAX_SPOOF_PARTS]`.
+    function spoofer(uint256 seed, uint256 split) external {
+        uint256 n = bound(split, 1, MAX_SPOOF_PARTS);
+        // The other liquidity actions stop MAX_SPOOF_PARTS short of both caps, so a spoof always fits once.
+        if (positions.length + n > MAX_POSITIONS || tracked.length + n > MAX_TRACKED) return;
+        vm.roll(vm.getBlockNumber() + 1);
+        ghost_rolls++;
+        (, int24 tick,,) = manager.getSlot0(bookId);
+        int24 sp = bookKey.tickSpacing;
+        int24 lower = _align(tick, sp) + sp;
+        uint128 each = uint128(bound(seed, MIN_SPOOF_PART, 3 * MIN_SPOOF_PART));
+        _captureOpenStats();
+        uint256 first = positions.length;
+        for (uint256 i; i < n; i++) {
+            try this.lpAdd(lower, lower + JIT_SPACINGS * sp, each, false) {
+                ghost_adds++;
+            } catch {
+                ghost_lpFailures++;
+            }
+        }
+        _observeOpen();
+        if (positions.length != first + n) return;
+        vm.roll(vm.getBlockNumber() + 1);
+        ghost_rolls++;
+        uint256 gross = bound(seed >> 128, 1e18, MAX_SPOOF_SWAP);
+        // A third of the spoofs swap first; a third remove first, as the block's first call, so the refund sees no
+        // volume and the swap must pay the rate without the removed depth (SPEC 5.3); a third split their exit around
+        // the swap, so the later part's refund must net the earlier part's forfeited depth (SPEC 8.3).
+        uint256 mode = (seed >> 200) % 3;
+        uint256[4] memory back;
+        if (mode != 0) {
+            // The removal is the block's first hook call, so the dust bound's walk statistics are captured before it.
+            _captureOpenStats();
+            back = _removeSpoof(mode == 1 ? n : 1);
+        }
+        _trade(false, -int256(gross));
+        uint256 rest = mode == 0 ? n : mode == 2 ? n - 1 : 0;
+        if (rest != 0) {
+            uint256[4] memory later = _removeSpoof(rest);
+            for (uint256 k; k < 4; k++) {
+                back[k] += later[k];
+            }
+        }
+        BlockRecord memory rec = hook.blockRecordOf(bookId, vm.getBlockNumber());
+        (uint256 saved, uint256 joint) = _spoofTerms(rec, lower, each * uint128(n));
+        // The spoofer's swap can cross its range, so part of what it pays back is taken in token0; it is valued in
+        // token1 at the block's open price, rounded down, against the check.
+        uint256 paid = back[1] + _toToken1(back[0], rec.sqrtPriceX96);
+        uint256 refunds = back[3] + _toToken1(back[2], rec.sqrtPriceX96);
+        _observeOpen();
+        ghost_spoofs++;
+        if (saved > paid + 1 + n) {
+            ghost_spoofProfits++;
+            ghost_lastSpoof = abi.encode(saved, paid, gross, n, rec.pricedAsk, rec.youngAsk, rec.volumeAsk);
+        }
+        // X-06 compares shares of the block's volume; parts that left before any volume owe shares of none.
+        if (mode == 0 && refunds + n < joint) ghost_jointShortfalls++;
+    }
+
+    /// @notice Removes the last `n` positions, a spoof's parts, and sums what they paid back.
+    /// @param n The spoof's parts.
+    /// @return back Refunds plus forfeits in token0 and token1, then refunds alone in token0 and token1.
+    function _removeSpoof(uint256 n) internal returns (uint256[4] memory back) {
+        for (uint256 i; i < n; i++) {
+            _removeTracked(positions.length - 1);
+            back[0] += lastExitPot0;
+            back[1] += lastExitPot1;
+            back[2] += lastExitRefund0;
+            back[3] += lastExitRefund1;
+        }
+    }
+
+    /// @notice Runs one two-part spoof at the start of every run, whichever action the run calls first, so X-02 and X-06
+    ///         are exercised in every run rather than only when the fuzzer happens to choose `spoofer`.
+    /// @dev Coverage-guided runs can skip an action entirely; a seeded spoof keeps the per-run vacuity check honest.
+    function _seedSpoof() internal {
+        if (spoofSeeded) return;
+        spoofSeeded = true;
+        this.spoofer(uint256(keccak256(abi.encode(vm.getBlockNumber(), "spoof"))), 2);
+    }
+
+    /// @notice X-02's saving and X-06's joint share for one spoof, from the ring record of the block it swapped in.
+    /// @dev The saving is SPEC 8.4's "discount on its own volume": the SPEC 6.2 fee on the net input that executed, `N`,
+    ///      at the counterfactual rate `r(P - c)` less the fees actually charged, `F`. The spoofer's swap is the block's
+    ///      first and only, so `N` is the ring record's `V` and `F` its fee. An exact-input swap stopped by its limit also pays the surcharge on
+    ///      its unfilled input (SPEC 14.10); that overcharge falls on the swapper with or without a spoof and is not a
+    ///      discount on volume, so it is left out.
+    /// @param rec The ring record of the swap's block.
+    /// @param lower The spoof's lower tick; it spans `JIT_SPACINGS` spacings.
+    /// @param total The spoof's whole liquidity.
+    /// @return saved The discount on the spoofer's executed volume, in token1; zero when the ask was not exact.
+    /// @return joint `floor(J * (cup - 1) / Yhat)`, the joint share of the whole spoof, in token1; zero without `Yhat`.
+    function _spoofTerms(BlockRecord memory rec, int24 lower, uint128 total)
+        internal
+        view
+        returns (uint256 saved, uint256 joint)
+    {
+        if (rec.blockNumber != vm.getBlockNumber() || rec.flags & FLAG_EXACT_ASK == 0) return (0, 0);
+        (, uint160 eAsk) = BandEdges._bandEdges(rec.sqrtPriceX96, DEFAULT_BAND_BPS);
+        uint160 sl = TickMath.getSqrtPriceAtTick(lower);
+        uint160 su = TickMath.getSqrtPriceAtTick(lower + JIT_SPACINGS * bookKey.tickSpacing);
+        uint256 c = BandMeter.contributionAt(total, sl, su, rec.sqrtPriceX96, eAsk);
+        uint256 counterfactual =
+            _specFeeOut(rec.volumeAsk, _specRate(rec.pricedAsk > c ? rec.pricedAsk - c : 0, DEFAULT_TARGET));
+        // The spoofer's swap is the block's only one, so the fees charged on the ask are its own.
+        saved = counterfactual > rec.feesAsk ? counterfactual - rec.feesAsk : 0;
+        if (rec.youngAsk == 0) return (saved, 0);
+        uint256 cup = BandMeter.contributionAtUp(total, sl, su, rec.sqrtPriceX96, eAsk);
+        uint256 j = _specDiscount(
+            rec.volumeAsk, rec.pricedAsk > rec.youngAsk ? rec.pricedAsk - rec.youngAsk : 0, rec.feesAsk
+        );
+        joint = cup == 0 ? 0 : j * (cup - 1) / rec.youngAsk;
+    }
+
+    /// @notice An amount of token0 valued in token1 at a price, rounded down: `floor(floor(a * p / 2^96) * p / 2^96)`.
+    /// @param amount The token0 amount.
+    /// @param sqrtPriceX96 The price, as sqrtPriceX96.
+    /// @return The token1 value.
+    function _toToken1(uint256 amount, uint160 sqrtPriceX96) internal pure returns (uint256) {
+        if (amount == 0) return 0;
+        return FullMath.mulDiv(FullMath.mulDiv(amount, sqrtPriceX96, Q96), sqrtPriceX96, Q96);
+    }
+
+    /// @notice `max(0, floor(V * rate_u(P') / PIPS) - F)` at the default config, the SPEC 5.3 ramp unfloored (SPEC 8.3).
+    /// @param volume Surcharged volume, in the side's input currency.
+    /// @param pPrime Counterfactual priced depth, in the same currency.
+    /// @param fees Fees actually charged on the side in the block, `F`.
+    /// @return The discount, in the same currency.
+    function _specDiscount(uint256 volume, uint256 pPrime, uint256 fees) internal pure returns (uint256) {
+        uint256 den = uint256(DEFAULT_TARGET) * (10_000 - DEFAULT_THRESHOLD_BPS);
+        if (pPrime * 10_000 >= den) return 0;
+        uint256 counterfactual =
+            FullMath.mulDiv(volume, DEFAULT_MAX_RATE_PIPS * (den - pPrime * 10_000), den * PIPS);
+        return counterfactual > fees ? counterfactual - fees : 0;
+    }
+
     /// @notice An aged withdrawal as a block's first call, so the price at the removal is the open price: the rate of
     ///         each side at the next open, before decay, equals the rate at this block's open (R-04).
     function agedWithdrawer(uint256 seed) external {
+        _seedSpoof();
         if (positions.length == 0) return;
         uint256 index = seed % positions.length;
         bytes32 key = _positionKey(positions[index]);
@@ -267,7 +465,11 @@ contract LowtideHandler is Books, ReferenceLedger {
     /// @notice JIT liquidity: adds a narrow position inside the ask band, swaps through it and removes it, all in the
     ///         current block, so it is never present at an open (D-03).
     function jit(uint256 seed) external {
-        if (positions.length >= MAX_POSITIONS || tracked.length >= MAX_TRACKED - ADD_RESERVE) return;
+        _seedSpoof();
+        if (
+            positions.length >= MAX_POSITIONS - MAX_SPOOF_PARTS
+                || tracked.length >= MAX_TRACKED - ADD_RESERVE - MAX_SPOOF_PARTS
+        ) return;
         (, int24 tick,,) = manager.getSlot0(bookId);
         int24 lower = _align(tick, bookKey.tickSpacing);
         _captureOpenStats();
@@ -289,6 +491,7 @@ contract LowtideHandler is Books, ReferenceLedger {
     /// @notice A settler settles one tracked position, live or removed, by a page of 1 to 4 entries, and checks the
     ///         credit against the oracle over exactly the entries the cursor passed (D-05, D-06).
     function settler(uint256 seed, uint256 page) external {
+        _seedSpoof();
         if (tracked.length == 0) return;
         Tracked memory t = tracked[seed % tracked.length];
         (, uint256 cursorBefore,) = hook.positionOf(bookId, t.key);
@@ -312,6 +515,7 @@ contract LowtideHandler is Books, ReferenceLedger {
     /// @notice A claimer claims one live position as its NFT owner (the handler minted it) and checks the payout is
     ///         what it was owed plus the oracle's earnings over the entries the claim settled (D-05).
     function claimer(uint256 seed) external {
+        _seedSpoof();
         if (positions.length == 0) return;
         bytes32 key = _positionKey(positions[seed % positions.length]);
         (, uint256 cursorBefore, Owed memory owedBefore) = hook.positionOf(bookId, key);
@@ -344,7 +548,10 @@ contract LowtideHandler is Books, ReferenceLedger {
         try this.lpRemove(index) {
             uint256 t0 = manager.balanceOf(address(hook), bookKey.currency0.toId()) - c0;
             uint256 t1 = manager.balanceOf(address(hook), bookKey.currency1.toId()) - c1;
-            (uint256 p0, uint256 p1) = _forfeitPots(vm.getRecordedLogs());
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            (uint256 p0, uint256 p1) = _forfeitPots(logs);
+            (lastExitRefund0, lastExitRefund1) = _refunds(logs);
+            (lastExitPot0, lastExitPot1) = (p0, p1);
             (ghost_taken0, ghost_taken1, ghost_pot0, ghost_pot1) =
             (ghost_taken0 + t0, ghost_taken1 + t1, ghost_pot0 + p0, ghost_pot1 + p1);
             if (young) {
@@ -360,18 +567,34 @@ contract LowtideHandler is Books, ReferenceLedger {
         }
     }
 
-    /// @notice The forfeits of the `ExitPriced` events in `logs`.
+    /// @notice The refunds of the `ExitPriced` events in `logs`, per currency taken.
     /// @param logs Recorded logs.
-    /// @return p0 Forfeits, in token0.
-    /// @return p1 Forfeits, in token1.
+    /// @return r0 Refund taken in token0.
+    /// @return r1 Refund taken in token1.
+    function _refunds(Vm.Log[] memory logs) internal view returns (uint256 r0, uint256 r1) {
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter != address(hook) || logs[i].topics[0] != ILowtide.ExitPriced.selector) {
+                continue;
+            }
+            (, uint256 a0, uint256 a1,,) =
+                abi.decode(logs[i].data, (uint128, uint256, uint256, uint256, uint256));
+            (r0, r1) = (r0 + a0, r1 + a1);
+        }
+    }
+
+    /// @notice What the `ExitPriced` events in `logs` add to `S`: refunds plus forfeits, per currency.
+    /// @param logs Recorded logs.
+    /// @return p0 Refunds and forfeits, in token0.
+    /// @return p1 Refunds and forfeits, in token1.
     function _forfeitPots(Vm.Log[] memory logs) internal view returns (uint256 p0, uint256 p1) {
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].emitter != address(hook) || logs[i].topics[0] != ILowtide.ExitPriced.selector) {
                 continue;
             }
-            (,,, uint256 f0, uint256 f1) =
+            // Refunds and forfeits both join S in the currency collected (SPEC 8.2, 8.3).
+            (, uint256 r0, uint256 r1, uint256 f0, uint256 f1) =
                 abi.decode(logs[i].data, (uint128, uint256, uint256, uint256, uint256));
-            (p0, p1) = (p0 + f0, p1 + f1);
+            (p0, p1) = (p0 + r0 + f0, p1 + r1 + f1);
         }
     }
 
@@ -470,6 +693,50 @@ contract LowtideHandler is Books, ReferenceLedger {
         bytes32 key = _positionKey(p);
         _track(key, p.lower, p.upper, isJit);
         _recordLiquidity(key, block.number, p.liquidity);
+        // Every tracked position is one PositionManager position added in one block, so one lot: the positions added
+        // since `positions[index]` sit after it in the queue.
+        (,,, uint256 queued) = hook.ghostOf(bookId);
+        queueIndexOf[key] = queued - (positions.length - index);
+    }
+
+    /// @notice X-07: ticks and pointer liquidity where the hook's ghost book differs from the live, unexpired lots.
+    /// @dev The oracle is the handler's own position list: a live position whose lot's queue index is at or past the
+    ///      queue head is unexpired, and its whole liquidity is one lot. For every tracked position's two ticks the
+    ///      expected `youngNet` is the sum over those lots; `active` is the sum of those whose range holds the pointer.
+    /// @return mismatches Ticks whose `youngNet` differs, plus one when `active` differs.
+    function ghostMismatches() external view returns (uint256 mismatches) {
+        (int24 pointer, uint128 active, uint256 head,) = hook.ghostOf(bookId);
+        uint256 expectedActive;
+        for (uint256 i; i < positions.length; i++) {
+            Position memory p = positions[i];
+            if (queueIndexOf[_positionKey(p)] < head) continue;
+            if (p.lower <= pointer && pointer < p.upper) expectedActive += p.liquidity;
+        }
+        if (expectedActive != active) mismatches++;
+        for (uint256 i; i < tracked.length; i++) {
+            if (_expectedNet(tracked[i].tickLower, head) != hook.youngNetAt(bookId, tracked[i].tickLower)) {
+                mismatches++;
+            }
+            if (_expectedNet(tracked[i].tickUpper, head) != hook.youngNetAt(bookId, tracked[i].tickUpper)) {
+                mismatches++;
+            }
+        }
+    }
+
+    /// @notice The young `liquidityNet` the live, unexpired lots put at `tick`.
+    /// @param tick The tick.
+    /// @param head The queue head.
+    /// @return net The expected net, in liquidity units.
+    function _expectedNet(int24 tick, uint256 head) internal view returns (int128 net) {
+        for (uint256 i; i < positions.length; i++) {
+            Position memory p = positions[i];
+            if (queueIndexOf[_positionKey(p)] < head) continue;
+            // Liquidity drawn here is at most 1e25, far below 2^127.
+            // forge-lint: disable-next-line(unsafe-typecast)
+            int128 l = int128(p.liquidity);
+            if (p.lower == tick) net += l;
+            if (p.upper == tick) net -= l;
+        }
     }
 
     /// @notice The v4 position key of a PositionManager position.
@@ -490,8 +757,19 @@ contract LowtideHandler is Books, ReferenceLedger {
 
     // ------------------------------------------------------------------------------------------------ clock
 
+    /// @notice A keeper calls the permissionless `expire` and `advancePointer` (SPEC 8.1, 8.3), so both paths run under
+    ///         X-07 and D-01, not only inside opens.
+    /// @param seed How many lots and words to allow.
+    function keeper(uint256 seed) external {
+        _seedSpoof();
+        hook.expire(bookId, bound(seed, 1, 2 * EXPIRY_PER_OPEN));
+        hook.advancePointer(bookId, bound(seed >> 64, 1, 2 * POINTER_WORDS_PER_OPEN));
+        ghost_keeperCalls++;
+    }
+
     /// @notice Advances one to `MAX_ROLL` blocks.
     function roll(uint256 blocks) external {
+        _seedSpoof();
         vm.roll(block.number + bound(blocks, 1, MAX_ROLL));
         ghost_rolls++;
     }
@@ -558,6 +836,7 @@ contract LowtideHandler is Books, ReferenceLedger {
         Currency cin = zeroForOne ? bookKey.currency0 : bookKey.currency1;
         uint256 claimsBefore = manager.balanceOf(address(hook), cin.toId());
         uint256 volumeBefore = _ringVolume(zeroForOne);
+        uint256 feesBefore = _ringFees(zeroForOne);
         vm.recordLogs();
         try swapRouter.swap(
             bookKey,
@@ -573,6 +852,7 @@ contract LowtideHandler is Books, ReferenceLedger {
             uint256 poolIn = _poolInput(vm.getRecordedLogs(), zeroForOne);
             _checkFee(zeroForOne, amountSpecified, fee, poolIn);
             _checkVolume(zeroForOne, volumeBefore, poolIn);
+            _checkRingFees(zeroForOne, feesBefore, fee);
             if (zeroForOne) ghost_fees0 += fee;
             else ghost_fees1 += fee;
             ghost_swaps++;
@@ -587,14 +867,29 @@ contract LowtideHandler is Books, ReferenceLedger {
         _observeOpen();
     }
 
-    /// @notice Checks one swap's fee against SPEC 6.1 or 6.2 at its side's stored rate (C-01, C-03).
+    /// @notice SPEC 5.3 "Within the block" written out: the open's rate, or, once a young exit set the side's raised bit on
+    ///         an exact side, `rate(max(P - X, 0))`.
+    /// @param o The block's open.
+    /// @param zeroForOne The swap's direction.
+    /// @return The rate the swap pays, in pips.
+    function _chargedRate(OpenState memory o, bool zeroForOne) internal pure returns (uint256) {
+        (uint8 raised, uint8 exact) =
+            zeroForOne ? (FLAG_RAISED_BID, FLAG_EXACT_BID) : (FLAG_RAISED_ASK, FLAG_EXACT_ASK);
+        if (o.flags & raised == 0 || o.flags & exact == 0) return zeroForOne ? o.rateBid : o.rateAsk;
+        (uint256 p, uint256 x) = zeroForOne ? (o.pricedBid, o.forfeitedBid) : (o.pricedAsk, o.forfeitedAsk);
+        return _specRate(p > x ? p - x : 0, DEFAULT_TARGET);
+    }
+
+    /// @notice Checks one swap's fee against SPEC 6.1 or 6.2 at the rate its side pays (C-01, C-03).
     /// @param zeroForOne The swap's direction.
     /// @param amountSpecified The swap's specified amount.
     /// @param fee The fee observed, in the input currency.
     /// @param poolIn The pool's input, in the input currency.
     function _checkFee(bool zeroForOne, int256 amountSpecified, uint256 fee, uint256 poolIn) internal {
         OpenState memory o = hook.openOf(bookId);
-        uint256 r = zeroForOne ? o.rateBid : o.rateAsk;
+        uint256 r = _chargedRate(o, zeroForOne);
+        // R-03: the rate a swap pays never falls below the rate the open stored for the block.
+        if (r < (zeroForOne ? o.rateBid : o.rateAsk)) ghost_rateFalls++;
         uint256 expected =
             amountSpecified < 0 ? _specFeeIn(uint256(-amountSpecified), r) : _specFeeOut(poolIn, r);
         if (r == 0 && fee > 0) ghost_wrongCharges++;
@@ -615,6 +910,25 @@ contract LowtideHandler is Books, ReferenceLedger {
         if (rec.blockNumber != vm.getBlockNumber()) return;
         ghost_volumeChecks++;
         if (_ringVolume(zeroForOne) != volumeBefore + poolIn) ghost_volumeMismatches++;
+    }
+
+    /// @notice C-03 for `F`: while the ring is active, the ring record's fees on the swap's side rose by exactly the fee
+    ///         the hook's claims rose by (SPEC 6.3).
+    /// @param zeroForOne The swap's direction.
+    /// @param feesBefore `F` on that side before the swap, zero when the slot held no record for this block.
+    /// @param fee The fee observed from the hook's claims, in the input currency.
+    function _checkRingFees(bool zeroForOne, uint256 feesBefore, uint256 fee) internal {
+        BlockRecord memory rec = hook.blockRecordOf(bookId, vm.getBlockNumber());
+        if (rec.blockNumber != vm.getBlockNumber()) return;
+        if (_ringFees(zeroForOne) != feesBefore + fee) ghost_ringFeeMismatches++;
+    }
+
+    /// @notice The ring record's `F` on one side for the current block; zero when the slot holds no such record.
+    /// @param zeroForOne True for the bid side.
+    /// @return `F`, in the side's input currency.
+    function _ringFees(bool zeroForOne) internal view returns (uint256) {
+        BlockRecord memory rec = hook.blockRecordOf(bookId, vm.getBlockNumber());
+        return zeroForOne ? rec.feesBid : rec.feesAsk;
     }
 
     /// @notice The ring record's `V` on one side for the current block; zero when the slot holds no such record.

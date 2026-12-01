@@ -10,6 +10,12 @@ uint256 constant MAX_WALK_STEPS = 32;
 /// @dev Global constant: block records kept for exit pricing (SPEC 2.2). At least `MAX_MIN_STAY_BLOCKS`.
 uint256 constant RING_SIZE = 256;
 
+/// @dev Global constant: matured lots each open expires from the FIFO queue (SPEC 2.2, 8.1).
+uint256 constant EXPIRY_PER_OPEN = 8;
+
+/// @dev Global constant: bitmap words each open moves the young pointer across (SPEC 2.2, 8.3).
+uint256 constant POINTER_WORDS_PER_OPEN = 32;
+
 /// @dev Global constant: fixed-point scale of entry rates `w` (SPEC 2.2), 2^96.
 uint256 constant RATE_SCALE = 1 << 96;
 
@@ -94,11 +100,17 @@ uint8 constant FLAG_EXACT_ASK = 2;
 uint8 constant FLAG_PROVEN_BID = 4;
 /// @dev Flags bit: the ask walk stopped early at the depth target, which proves `r_ask = 0` (M-07).
 uint8 constant FLAG_PROVEN_ASK = 8;
+/// @dev `OpenState.flags` bit only: a young exit this block added bid forfeited depth `X_bid`, so later bid swaps pay
+///      `rate(P_bid - X_bid)` (SPEC 5.3). Set by exits, cleared by the next open; never in a ring record.
+uint8 constant FLAG_RAISED_BID = 16;
+/// @dev `OpenState.flags` bit only: the same for the ask side.
+uint8 constant FLAG_RAISED_ASK = 32;
 
 /// @dev `BlockRecord.entryIndex` of a block that has no entry (SPEC 3 step 6, `entryIndex = none`).
 uint40 constant NO_ENTRY = type(uint40).max;
 
-/// @notice The measurement and prices of a pool's current block, written once by `_openBlock` (SPEC 3 step 6).
+/// @notice The measurement and prices of a pool's current block, written by `_openBlock` (SPEC 3 step 6); swaps add to
+///         `S`, and young exits add to `X`, `S` and the raised bits (SPEC 5.3, 8.2).
 /// @dev Six slots. Slot 0 holds everything a later swap in the block reads (`blockNumber`, both rates), so the
 ///      swap path after the open costs one warm read. Depths fit in `uint128` because the meter's replayed input
 ///      is at most `2^128 - 1` (`BandMeter.UNBOUNDED_IN`). Priced depth is stored saturated at `2^128 - 1`;
@@ -106,7 +118,8 @@ uint40 constant NO_ENTRY = type(uint40).max;
 /// @param blockNumber Block `b` this open belongs to, in blocks. Zero before the pool's first open.
 /// @param rateBid `r_bid(b)`, in pips.
 /// @param rateAsk `r_ask(b)`, in pips.
-/// @param flags `FLAG_EXACT_*` and `FLAG_PROVEN_*` bits.
+/// @param flags `FLAG_EXACT_*` and `FLAG_PROVEN_*` bits from the open, and `FLAG_RAISED_*` bits a young exit sets
+///        later in the block (SPEC 5.3).
 /// @param sqrtPriceX96 Open price `p_b`, as sqrtPriceX96.
 /// @param depthBid `D_bid(b)`, in token0; a lower bound when `FLAG_PROVEN_BID` is set.
 /// @param depthAsk `D_ask(b)`, in token1; a lower bound when `FLAG_PROVEN_ASK` is set.
@@ -134,18 +147,22 @@ struct OpenState {
 }
 
 /// @notice The ring record of one block, kept while young lots exist, for exit pricing (SPEC 3 step 6, 8.3).
-/// @dev Four slots at ring slot `b % RING_SIZE`: the header packs exactly 256 bits; then `P`, `V` and `Yhat` as
-///      `uint128` pairs. `V` is written by swaps from Phase 3, `Yhat` by the ghost walk from Phase 5.
+/// @dev Six slots at ring slot `b % RING_SIZE`: the header packs exactly 256 bits; then `P`, `V`, `Yhat`, `F` and `X`
+///      as `uint128` pairs. `V` and `F` are written by swaps, `Yhat` by the ghost walk, `X` by young exits.
 /// @param blockNumber Block `b`, in blocks. A slot whose block differs from the one asked for is stale.
 /// @param sqrtPriceX96 Open price `p_b`, as sqrtPriceX96.
 /// @param entryIndex Index of the block's entry, or `NO_ENTRY`.
 /// @param flags `FLAG_EXACT_*` and `FLAG_PROVEN_*` bits, as in `OpenState`.
 /// @param pricedBid `P_bid(b)`, in token0, saturated.
 /// @param pricedAsk `P_ask(b)`, in token1, saturated.
-/// @param volumeBid `V_bid(b)`, net surcharged input on the bid side, in token0.
-/// @param volumeAsk `V_ask(b)`, net surcharged input on the ask side, in token1.
-/// @param youngBid `Yhat_bid(b)`, the ghost book's bid band depth, in token0.
+/// @param volumeBid `V_bid(b)`, the net input of every bid swap in the block, in token0.
+/// @param volumeAsk `V_ask(b)`, the net input of every ask swap in the block, in token1.
+/// @param youngBid `Yhat_bid(b)`, the ghost book's bid band depth, in token0; `D_bid` while the pointer lags.
 /// @param youngAsk `Yhat_ask(b)`, the ghost book's ask band depth, in token1.
+/// @param feesBid `F_bid(b)`, the fees actually charged on bid swaps in the block, in token0 (SPEC 6.3).
+/// @param feesAsk `F_ask(b)`, the fees actually charged on ask swaps in the block, in token1.
+/// @param forfeitedBid `X_bid(b)`, the bid forfeited depth young exits added in the block, in token0 (SPEC 8.2, 8.3).
+/// @param forfeitedAsk `X_ask(b)`, the same on the ask side, in token1.
 struct BlockRecord {
     uint48 blockNumber;
     uint160 sqrtPriceX96;
@@ -157,6 +174,10 @@ struct BlockRecord {
     uint128 volumeAsk;
     uint128 youngBid;
     uint128 youngAsk;
+    uint128 feesBid;
+    uint128 feesAsk;
+    uint128 forfeitedBid;
+    uint128 forfeitedAsk;
 }
 
 /// @notice Withheld depth of a pool, stored as `(W0, b0)` per side (SPEC 5.2).
@@ -223,12 +244,16 @@ struct LedgerCursor {
     uint64 firstSegment;
 }
 
-/// @notice A registered pool's currencies, which a claim pays out in (SPEC 7.4).
+/// @notice A registered pool's currencies, which a claim pays out in (SPEC 7.4), and its tick spacing.
+/// @dev Two slots: the spacing packs beside `currency1`. `advancePointer` (SPEC 8.3) reads the spacing, since it takes
+///      only the pool id.
 /// @param currency0 The pool's currency0, the bid side's input.
 /// @param currency1 The pool's currency1, the ask side's input.
+/// @param tickSpacing The pool's tick spacing.
 struct PoolCurrencies {
     Currency currency0;
     Currency currency1;
+    int24 tickSpacing;
 }
 
 /// @notice Liquidity added to a position in one block (SPEC 1 "Lot", 8.1).
@@ -241,6 +266,52 @@ struct Lot {
     uint128 liquidity;
 }
 
+/// @notice A position's lots and its oldest unexpired one (SPEC 8.1).
+/// @dev Lots below `firstLive` have been expired: their remaining liquidity belongs to the aged remainder and is out
+///      of the ghost book. A position's lots expire in index order because the pool's queue is FIFO in add order.
+/// @param lots The position's lots, in add order.
+/// @param firstLive Index of the oldest lot not yet expired.
+struct LotBook {
+    Lot[] lots;
+    uint64 firstLive;
+}
+
+/// @notice One entry of the pool's FIFO expiry queue: a lot, where it lives and where its liquidity sits.
+/// @dev Two slots. The ticks and add block are copied here so expiry reads one record, not the position.
+/// @param ledgerId The position's ledger id.
+/// @param lotIndex The lot's index in the position's `LotBook`.
+/// @param tickLower The position's lower tick.
+/// @param tickUpper The position's upper tick.
+/// @param addBlock The lot's add block, in blocks.
+struct LotRef {
+    bytes32 ledgerId;
+    uint32 lotIndex;
+    int24 tickLower;
+    int24 tickUpper;
+    uint48 addBlock;
+}
+
+/// @notice The ghost book of a pool's unexpired lots (SPEC 8.1, 8.3).
+/// @dev `youngNet` mirrors v4's `liquidityNet` for the unexpired lots only; `pointerTick` is the tick the young pointer
+///      last reached (the open's `slot0` tick unless it lags) and `active` the unexpired liquidity whose range contains
+///      it (`lower <= tick < upper`, v4's convention). The queue holds every lot once, in add order, at indexes
+///      `[head, tail)`. The header packs `pointerTick`, `head`, `tail` and `active` into one slot, nonzero once a lot was
+///      ever queued.
+/// @param youngNet Young `liquidityNet` per tick, in liquidity units.
+/// @param pointerTick The young pointer's tick.
+/// @param head Index of the next lot to expire.
+/// @param tail Index the next queued lot takes: lots ever queued.
+/// @param active Unexpired liquidity active at `pointerTick`, in liquidity units.
+/// @param queue Every lot in add order, by queue index.
+struct GhostState {
+    mapping(int24 tick => int128 net) youngNet;
+    int24 pointerTick;
+    uint40 head;
+    uint40 tail;
+    uint128 active;
+    mapping(uint256 index => LotRef lot) queue;
+}
+
 /// @notice A young part of a removal: an amount drawn from one lot (SPEC 8.1).
 /// @param addBlock The lot's add block, in blocks.
 /// @param liquidity The amount drawn, in liquidity units.
@@ -250,8 +321,8 @@ struct YoungPart {
 }
 
 /// @notice A position's cumulative record of what it supplied, earned, withdrew and refunded (SPEC 9).
-/// @dev Seven slots. Every field is cumulative and never decreases (E-01); `earned` is gross, so net earnings are
-///      `earned - forfeited`.
+/// @dev Seven slots. Every field is cumulative and never decreases (E-01); `earned` is gross of forfeits, and
+///      `forfeited` counts everything a young exit gave up, settled or not, in the currency it was collected in.
 /// @param firstBlock Block of the position's first add.
 /// @param lastChangeBlock Block of its latest liquidity change.
 /// @param entriesPresent Entries in which it had a nonzero contribution.

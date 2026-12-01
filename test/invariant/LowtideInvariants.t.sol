@@ -17,10 +17,10 @@ contract LowtideInvariants is Test {
     /// @notice The handler that owns the pool, the book and the traders.
     LowtideHandler internal handler;
 
-    /// @notice Deploys the handler and targets its nine actions.
+    /// @notice Deploys the handler and targets its eleven actions.
     function setUp() public {
         handler = new LowtideHandler();
-        bytes4[] memory selectors = new bytes4[](9);
+        bytes4[] memory selectors = new bytes4[](11);
         selectors[0] = LowtideHandler.swapExactIn.selector;
         selectors[1] = LowtideHandler.swapExactOut.selector;
         selectors[2] = LowtideHandler.addPosition.selector;
@@ -30,6 +30,8 @@ contract LowtideInvariants is Test {
         selectors[6] = LowtideHandler.settler.selector;
         selectors[7] = LowtideHandler.claimer.selector;
         selectors[8] = LowtideHandler.agedWithdrawer.selector;
+        selectors[9] = LowtideHandler.spoofer.selector;
+        selectors[10] = LowtideHandler.keeper.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
         targetContract(address(handler));
     }
@@ -52,6 +54,7 @@ contract LowtideInvariants is Test {
         (Currency c0, Currency c1) = handler.currencies();
         assertEq(handler.ghost_feeMismatches(), 0, "C-03: a fee differs from SPEC 6");
         assertEq(handler.ghost_volumeMismatches(), 0, "C-03: ring V differs from the net input");
+        assertEq(handler.ghost_ringFeeMismatches(), 0, "C-03: ring F differs from the fees charged");
         assertEq(
             manager.balanceOf(hook, c0.toId()),
             handler.ghost_fees0() + handler.ghost_taken0() - handler.ghost_claimed0(),
@@ -65,12 +68,12 @@ contract LowtideInvariants is Test {
         assertEq(
             handler.ghost_closedS0() + handler.ghost_lastS0(),
             handler.ghost_fees0() + handler.ghost_pot0(),
-            "C-03: S_bid != fees + forfeits"
+            "C-03: S_bid != fees + refunds + forfeits"
         );
         assertEq(
             handler.ghost_closedS1() + handler.ghost_lastS1(),
             handler.ghost_fees1() + handler.ghost_pot1(),
-            "C-03: S_ask != fees + forfeits"
+            "C-03: S_ask != fees + refunds + forfeits"
         );
     }
 
@@ -146,6 +149,28 @@ contract LowtideInvariants is Test {
         assertEq(handler.owedOverEarned(), 0, "X-04: owed plus claimed exceeds earnings");
     }
 
+    /// @notice Property X-02: no spoof, alone or split, saved more surcharge than it paid back in refunds and forfeits,
+    ///         within one base unit per swap and per part.
+    function invariant_X02_spoofNeverProfits() public view {
+        assertEq(
+            handler.ghost_spoofProfits(),
+            0,
+            string.concat("X-02: a spoof profited: ", vm.toString(handler.ghost_lastSpoof()))
+        );
+    }
+
+    /// @notice Property X-06: a spoof split across positions refunds at least the joint share of the whole spoof at its
+    ///         block, within one base unit per part.
+    function invariant_X06_splitNeverBeatsJoint() public view {
+        assertEq(handler.ghost_jointShortfalls(), 0, "X-06: split refunds fell short of the joint share");
+    }
+
+    /// @notice Property X-07: the ghost book holds exactly the live, unexpired lots: every tracked tick's `youngNet` and
+    ///         the pointer's `active` equal the sums over them.
+    function invariant_X07_ghostMatchesLots() public view {
+        assertEq(handler.ghostMismatches(), 0, "X-07: the ghost book differs from the unexpired lots");
+    }
+
     /// @notice Property E-01: no receipt field ever decreases.
     function invariant_E01_receiptsMonotone() public view {
         assertEq(handler.ghost_receiptDecreases(), 0, "E-01: a receipt field decreased");
@@ -155,6 +180,12 @@ contract LowtideInvariants is Test {
     ///         processed.
     function invariant_E02_suppliedMatchesOracle() public view {
         assertEq(handler.ghost_suppliedMismatches(), 0, "E-02: supplied differs from the oracle");
+    }
+
+    /// @notice Property R-03: within a block, the rate a swap pays is never below the rate the open stored; young exits
+    ///         only raise it (SPEC 5.3).
+    function invariant_R03_rateNeverFallsInBlock() public view {
+        assertEq(handler.ghost_rateFalls(), 0, "R-03: a swap paid less than the open's rate");
     }
 
     /// @notice Property R-04: an aged withdrawal at an unmoved price never changes a side's rate at the next open,
@@ -206,6 +237,7 @@ contract LowtideInvariants is Test {
         assertGt(handler.ghost_adds(), 0, "vacuous: no adds");
         assertGt(handler.ghost_removes(), 0, "vacuous: no removals");
         assertGt(handler.ghost_rolls(), 0, "vacuous: no block rolls");
+        assertGt(handler.ghost_spoofs(), 0, "vacuous: no spoofs");
     }
 
     /// @notice One currency of D-01: the identity holds with `0 <= dust <= bound`.

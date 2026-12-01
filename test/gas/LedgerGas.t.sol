@@ -28,6 +28,8 @@ contract LedgerGasTest is Books {
         _newRegisteredPool(DEFAULT_BAND_BPS, DEFAULT_TICK_SPACING, SQRT_PRICE_1_1);
         _thinAsk();
         vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS + 1);
+        // The book's lots matured; expiring them is the `expire` row (ExitGas), so these rows are the steady state.
+        hook.expire(bookId, type(uint256).max);
     }
 
     /// @notice Property G-01: the first call of a block whose previous block was surcharged, which closes it into an

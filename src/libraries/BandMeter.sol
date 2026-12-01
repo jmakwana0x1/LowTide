@@ -236,6 +236,39 @@ library BandMeter {
         return 0;
     }
 
+    /// @notice The same closed form as `contributionAt`, rounded up: `cup` (SPEC 8.3).
+    /// @dev SPEC 8.3 "Per block" and SPEC 13, "Contribution for the joint share, `cup`": amount formulas rounding up, so
+    ///      the result is never below the exact real-valued contribution. With the ghost walk rounding down, any split
+    ///      of the young liquidity has `cup` values summing to at least `Yhat` (X-06).
+    /// @param liquidity The range's liquidity.
+    /// @param sqrtLower Lower bound of the range, as sqrtPriceX96.
+    /// @param sqrtUpper Upper bound of the range, as sqrtPriceX96.
+    /// @param sqrtAnchor Open price `p_b`, as sqrtPriceX96.
+    /// @param sqrtTarget Band edge `e_s(b)`, as sqrtPriceX96.
+    /// @return Contribution rounded up, in token1 when `sqrtTarget > sqrtAnchor`, else in token0.
+    function contributionAtUp(
+        uint128 liquidity,
+        uint160 sqrtLower,
+        uint160 sqrtUpper,
+        uint160 sqrtAnchor,
+        uint160 sqrtTarget
+    ) internal pure returns (uint256) {
+        if (sqrtTarget > sqrtAnchor) {
+            uint160 lo = sqrtAnchor > sqrtLower ? sqrtAnchor : sqrtLower;
+            uint160 hi = sqrtTarget < sqrtUpper ? sqrtTarget : sqrtUpper;
+            if (hi <= lo) return 0;
+            // Rounds up (SPEC 13, "Contribution for the joint share, `cup`"): never below the exact contribution.
+            return SqrtPriceMath.getAmount1Delta(lo, hi, liquidity, true);
+        } else if (sqrtTarget < sqrtAnchor) {
+            uint160 lo = sqrtTarget > sqrtLower ? sqrtTarget : sqrtLower;
+            uint160 hi = sqrtAnchor < sqrtUpper ? sqrtAnchor : sqrtUpper;
+            if (hi <= lo) return 0;
+            // Rounds up (SPEC 13, "Contribution for the joint share, `cup`"): never below the exact contribution.
+            return SqrtPriceMath.getAmount0Delta(lo, hi, liquidity, true);
+        }
+        return 0;
+    }
+
     /// @notice The next initialized tick within one bitmap word in the walk's direction, else the word's edge.
     /// @dev v4-core `TickBitmap.nextInitializedTickWithinOneWord`, reading the word through `StateLibrary`
     ///      instead of from the pool's own storage. Ported from KEEL `V4TickSource` (commit c9a5533).
@@ -252,7 +285,7 @@ library BandMeter {
         int24 tick,
         int24 tickSpacing,
         bool lte
-    ) private view returns (int24 next, bool initialized) {
+    ) internal view returns (int24 next, bool initialized) {
         unchecked {
             // v4-core TickBitmap's own arithmetic. `next` is an edge of the word holding `compressed`. When
             // tickSpacing >= 3,466, |compressed| <= MAX_TICK / tickSpacing < 256, so the word is 0 or -1 and

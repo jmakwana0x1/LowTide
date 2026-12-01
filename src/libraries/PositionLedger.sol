@@ -4,9 +4,21 @@ pragma solidity 0.8.26;
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 
-import {Entry, LedgerCursor, Lot, Owed, RATE_SCALE, Receipt, Segment} from "../types/LowtideTypes.sol";
+import {
+    Entry,
+    GhostState,
+    LedgerCursor,
+    Lot,
+    LotBook,
+    LotRef,
+    Owed,
+    RATE_SCALE,
+    Receipt,
+    Segment
+} from "../types/LowtideTypes.sol";
 import {BandEdges} from "./BandEdges.sol";
 import {BandMeter} from "./BandMeter.sol";
+import {GhostBook} from "./GhostBook.sol";
 
 /// @title PositionLedger
 /// @notice A position's earnings from the pool's entries, resolved against its liquidity segments, its lots and its
@@ -15,6 +27,26 @@ import {BandMeter} from "./BandMeter.sol";
 ///      a linked library: the hook `delegatecall`s it against its own storage, which keeps the loops out of the hook's
 ///      runtime code (EIP-170, ADR-016). `earning` stays internal.
 library PositionLedger {
+    /// @notice One add, as `recordAdd` records it.
+    /// @param ledgerId The position's ledger id.
+    /// @param added The liquidity added, in liquidity units.
+    /// @param rateBid The block's bid rate, in pips.
+    /// @param rateAsk The block's ask rate, in pips.
+    /// @param tickLower The position's lower tick.
+    /// @param tickUpper The position's upper tick.
+    /// @param sqrtPriceX96 The block's open price, as sqrtPriceX96.
+    /// @param bandBps The pool's band half-width, in basis points.
+    struct AddArgs {
+        bytes32 ledgerId;
+        uint128 added;
+        uint24 rateBid;
+        uint24 rateAsk;
+        int24 tickLower;
+        int24 tickUpper;
+        uint160 sqrtPriceX96;
+        uint16 bandBps;
+    }
+
     /// @notice What one settlement pass did.
     /// @param fromIndex First entry processed.
     /// @param toIndex Entry index the cursor advances to, exclusive.
@@ -125,50 +157,56 @@ library PositionLedger {
         );
     }
 
-    /// @notice Records an add: a new lot, or more liquidity in this block's lot, and the receipt fields it moves.
-    /// @dev SPEC 8.1 and 9. Adds to one position in one block merge into one lot. While a side's rate is positive the
-    ///      added liquidity's contribution at the open price counts toward `addedInShortfall` on that side.
-    /// @param lots The position's lots.
+    /// @notice Records an add: a new lot, or more liquidity in this block's lot, its ghost amount, and the receipt
+    ///         fields it moves.
+    /// @dev SPEC 8.1 and 9. Adds to one position in one block merge into one lot, which keeps a stable index; a new
+    ///      lot enters the pool's FIFO expiry queue once. Every add joins the ghost book at the position's range. While a
+    ///      side's rate is positive the added liquidity's contribution at the open price counts toward
+    ///      `addedInShortfall` on that side.
+    /// @param book The position's lots.
     /// @param r The position's receipt.
-    /// @param added The liquidity added.
-    /// @param rateBid The block's bid rate, in pips.
-    /// @param rateAsk The block's ask rate, in pips.
-    /// @param tickLower The position's lower tick.
-    /// @param tickUpper The position's upper tick.
-    /// @param sqrtPriceX96 The block's open price, as sqrtPriceX96.
-    /// @param bandBps The pool's band half-width, in basis points.
-    function recordAdd(
-        Lot[] storage lots,
-        Receipt storage r,
-        uint128 added,
-        uint256 rateBid,
-        uint256 rateAsk,
-        int24 tickLower,
-        int24 tickUpper,
-        uint160 sqrtPriceX96,
-        uint16 bandBps
-    ) external {
+    /// @param ghost The pool's ghost book.
+    /// @param a The add.
+    function recordAdd(LotBook storage book, Receipt storage r, GhostState storage ghost, AddArgs memory a)
+        external
+    {
+        Lot[] storage lots = book.lots;
         uint256 n = lots.length;
         // block.number < 2^48 on every chain this hook targets, so it fits uint48 and uint64.
         // forge-lint: disable-next-line(unsafe-typecast)
-        if (n != 0 && lots[n - 1].addBlock == block.number) lots[n - 1].liquidity += added;
-        // forge-lint: disable-next-line(unsafe-typecast)
-        else lots.push(Lot({addBlock: uint48(block.number), liquidity: added}));
-        // forge-lint: disable-next-line(unsafe-typecast)
-        if (r.firstBlock == 0) r.firstBlock = uint64(block.number);
-        // forge-lint: disable-next-line(unsafe-typecast)
-        r.lastChangeBlock = uint64(block.number);
-        if (rateBid == 0 && rateAsk == 0) return;
-        (uint160 eBid, uint160 eAsk) = BandEdges._bandEdges(sqrtPriceX96, bandBps);
-        uint160 sl = TickMath.getSqrtPriceAtTick(tickLower);
-        uint160 su = TickMath.getSqrtPriceAtTick(tickUpper);
+        uint48 blockNumber = uint48(block.number);
+        if (n != 0 && lots[n - 1].addBlock == blockNumber) {
+            lots[n - 1].liquidity += a.added;
+        } else {
+            lots.push(Lot({addBlock: blockNumber, liquidity: a.added}));
+            // One lot per block with an add, far below 2^32 for any position.
+            // forge-lint: disable-next-line(unsafe-typecast)
+            uint32 index = uint32(n);
+            uint40 tail = ghost.tail;
+            ghost.queue[tail] = LotRef({
+                ledgerId: a.ledgerId,
+                lotIndex: index,
+                tickLower: a.tickLower,
+                tickUpper: a.tickUpper,
+                addBlock: blockNumber
+            });
+            // One queue record per add block per position; 2^40 is beyond any pool's lifetime of adds.
+            ghost.tail = tail + 1;
+        }
+        GhostBook.add(ghost, a.tickLower, a.tickUpper, a.added);
+        if (r.firstBlock == 0) r.firstBlock = blockNumber;
+        r.lastChangeBlock = blockNumber;
+        if (a.rateBid == 0 && a.rateAsk == 0) return;
+        (uint160 eBid, uint160 eAsk) = BandEdges._bandEdges(a.sqrtPriceX96, a.bandBps);
+        uint160 sl = TickMath.getSqrtPriceAtTick(a.tickLower);
+        uint160 su = TickMath.getSqrtPriceAtTick(a.tickUpper);
         // Each contribution rounds down once (SPEC 13, "Contribution"), so the receipt never overstates what was added.
-        if (rateBid != 0) {
-            uint256 c = BandMeter.contributionAt(added, sl, su, sqrtPriceX96, eBid);
+        if (a.rateBid != 0) {
+            uint256 c = BandMeter.contributionAt(a.added, sl, su, a.sqrtPriceX96, eBid);
             r.addedInShortfallBid = _saturatingAdd(r.addedInShortfallBid, c);
         }
-        if (rateAsk != 0) {
-            uint256 c = BandMeter.contributionAt(added, sl, su, sqrtPriceX96, eAsk);
+        if (a.rateAsk != 0) {
+            uint256 c = BandMeter.contributionAt(a.added, sl, su, a.sqrtPriceX96, eAsk);
             r.addedInShortfallAsk = _saturatingAdd(r.addedInShortfallAsk, c);
         }
     }

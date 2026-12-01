@@ -7,13 +7,24 @@ import {Position as V4Position} from "@uniswap/v4-core/src/libraries/Position.so
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {PoolModifyLiquidityTest} from "@uniswap/v4-core/src/test/PoolModifyLiquidityTest.sol";
+import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
-import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 
 import {ILowtide} from "../../src/interfaces/ILowtide.sol";
 import {BandEdges} from "../../src/libraries/BandEdges.sol";
 import {BandMeter} from "../../src/libraries/BandMeter.sol";
-import {Entry, OpenState, Owed, RATE_SCALE, Receipt as DepthReceipt} from "../../src/types/LowtideTypes.sol";
+import {
+    BlockRecord,
+    EXPIRY_PER_OPEN,
+    Entry,
+    FLAG_EXACT_ASK,
+    OpenState,
+    Owed,
+    PIPS,
+    RATE_SCALE,
+    Receipt as DepthReceipt
+} from "../../src/types/LowtideTypes.sol";
 import {Books} from "../utils/Books.sol";
 
 /// @title ExitTest
@@ -46,6 +57,8 @@ contract ExitTest is Books {
     /// @notice Positions with liquidity in the ask band at price 1: `thinAsk`'s ask position and the direct position
     ///         (the bid position ends at tick 0 and the poke position sits far below), the `n` of the M-04 gap.
     uint256 internal constant ASK_BAND_POSITIONS = 2;
+    /// @notice An exact input larger than any book here, so a swap with a price limit always reaches it.
+    int256 internal constant SWEEP_IN = 1e30;
     /// @notice Most surcharged blocks a forfeit fuzz builds.
     uint256 internal constant MAX_BLOCKS = 6;
 
@@ -141,7 +154,7 @@ contract ExitTest is Books {
         uint128 fromOlder = uint128(bound(seed >> 16, 0, LOT));
         vm.roll(vm.getBlockNumber() + 1);
         _poke();
-        uint256 expected1 = _specForfeit1(youngerBlock, LOT) + _specForfeit1(olderBlock, fromOlder);
+        uint256 expected1 = _specForfeitCombined1(olderBlock, fromOlder, youngerBlock, LOT);
         DepthReceipt memory before = hook.receiptOf(bookId, _key());
 
         _modify(-int256(uint256(LOT + fromOlder)));
@@ -168,19 +181,24 @@ contract ExitTest is Books {
         vm.prank(address(router));
         (, uint256 claimed1) = hook.claim(bookId, _key(), address(router), type(uint256).max);
         uint256 expected1 = _specForfeit1(addBlock, LOT);
+        uint256 refund1 = _specRefund1(addBlock, LOT);
         uint256 claimsBefore = manager.balanceOf(address(hook), bookKey.currency1.toId());
         uint256 sBefore = hook.openOf(bookId).surchargeAsk;
 
         _modify(-int256(uint256(LOT)));
 
         (,, Owed memory owed) = hook.positionOf(bookId, _key());
+        DepthReceipt memory r = hook.receiptOf(bookId, _key());
         assertGt(claimed1, 0, "premise: the young amount earned and claimed");
         assertEq(expected1, claimed1, "premise: everything earned was claimed");
         assertEq(owed.owed1, 0, "owed never goes negative");
+        assertEq(r.forfeited1, expected1, "the whole forfeit is collected");
         assertEq(
-            manager.balanceOf(address(hook), bookKey.currency1.toId()) - claimsBefore, expected1, "taken back"
+            manager.balanceOf(address(hook), bookKey.currency1.toId()) - claimsBefore,
+            expected1 + refund1,
+            "taken back: the claimed forfeit, after the refund"
         );
-        assertEq(hook.openOf(bookId).surchargeAsk - sBefore, expected1, "joins this block's S");
+        assertEq(hook.openOf(bookId).surchargeAsk - sBefore, expected1 + refund1, "both join this block's S");
     }
 
     /// @notice Property D-01 with SPEC 8.2: a young amount removed in block `b` was present at `b`'s open, so its ask
@@ -265,6 +283,306 @@ contract ExitTest is Books {
         assertEq(r.withdrawnInShortfallBid, 0, "nor on the bid");
     }
 
+    // ------------------------------------------------------------------------------------------------ R-03, X-02
+
+    /// @notice Property R-03: a young exit raises the rest of its block's rate on the side it left: a swap after it pays
+    ///         `rate(P - X)`, above the rate the open stored.
+    /// @dev The remove-before-swap spoof: a lot added in one block and removed as the next block's first call, before
+    ///      any swap, so the open measured it and the rate was suppressed. Expected values are SPEC 5.3 and 6.1 written
+    ///      out over the stored open.
+    function test_R03_youngExitRaisesRate() public {
+        vm.roll(vm.getBlockNumber() + 1);
+        _modify(int256(uint256(LOT)));
+        vm.roll(vm.getBlockNumber() + 1);
+        _modify(-int256(uint256(LOT)));
+        OpenState memory o = hook.openOf(bookId);
+        uint24 raised = _specRate(o.pricedAsk > o.forfeitedAsk ? o.pricedAsk - o.forfeitedAsk : 0);
+        uint256 claims = manager.balanceOf(address(hook), bookKey.currency1.toId());
+
+        _swap(bookKey, false, CHARGED_IN);
+
+        uint256 fee = manager.balanceOf(address(hook), bookKey.currency1.toId()) - claims;
+        assertGt(o.forfeitedAsk, 0, "premise: the exit left forfeited ask depth");
+        assertGt(raised, o.rateAsk, "premise: the lot suppressed the open's ask rate");
+        assertEq(fee, _specFeeIn(uint256(-CHARGED_IN), raised), "the swap pays rate(P - X)");
+    }
+
+    /// @notice Property X-02: the remove-before-swap spoof never profits. Its refund and forfeit are zero, and its swap
+    ///         pays exactly what it would have paid had the lot never been added, so its saving is zero.
+    /// @dev The counterfactual is the open's priced depth less the lot's own contribution at the open price, SPEC 4.4;
+    ///      the whole lot was present at the open and left, so `X = c`.
+    function test_X02_removeBeforeSwapNeverProfits() public {
+        vm.roll(vm.getBlockNumber() + 1);
+        _modify(int256(uint256(LOT)));
+        vm.roll(vm.getBlockNumber() + 1);
+        _modify(-int256(uint256(LOT)));
+        OpenState memory o = hook.openOf(bookId);
+        (, uint160 eAsk) = BandEdges._bandEdges(o.sqrtPriceX96, DEFAULT_BAND_BPS);
+        uint256 c = BandMeter.contributionAt(
+            LOT,
+            TickMath.getSqrtPriceAtTick(LOWER),
+            TickMath.getSqrtPriceAtTick(BOOK_HALF_WIDTH),
+            o.sqrtPriceX96,
+            eAsk
+        );
+        uint256 counterfactual = _specFeeIn(uint256(-CHARGED_IN), _specRate(o.pricedAsk - c));
+        uint256 claims = manager.balanceOf(address(hook), bookKey.currency1.toId());
+
+        _swap(bookKey, false, CHARGED_IN);
+
+        uint256 fee = manager.balanceOf(address(hook), bookKey.currency1.toId()) - claims;
+        DepthReceipt memory r = hook.receiptOf(bookId, _key());
+        uint256 saved = counterfactual > fee ? counterfactual - fee : 0;
+        assertGt(_specRate(o.pricedAsk - c), o.rateAsk, "premise: the spoof suppressed the open's rate");
+        assertEq(r.refunded1 + r.forfeited1, 0, "premise: the exit paid nothing back");
+        assertEq(saved, 0, "and saved nothing: net <= 0");
+    }
+
+    /// @notice Property X-02: a spoof split into two lots that exits around its swap never profits. Removing the first lot
+    ///         raises the rate; the swap pays it; the second lot's refund nets the first lot's forfeited depth, so it is
+    ///         not credited with that raise (SPEC 8.3).
+    /// @dev Saved is the spoof's own discount: SPEC 6.1's fee on the swap at the rate without either lot, less the fee
+    ///      it paid. Paid back is both lots' refunds and forfeits, the token0 part valued at the open price, rounded
+    ///      down. The allowance is one base unit per swap and per lot.
+    function test_X02_splitExitAroundSwapNeverProfits() public {
+        bytes32 saltA = bytes32(uint256(21));
+        bytes32 saltB = bytes32(uint256(22));
+        vm.roll(vm.getBlockNumber() + 1);
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, int256(uint256(LOT / 2)), saltA);
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, int256(uint256(LOT / 2)), saltB);
+        vm.roll(vm.getBlockNumber() + 1);
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, -int256(uint256(LOT / 2)), saltA);
+        OpenState memory o = hook.openOf(bookId);
+        (, uint160 eAsk) = BandEdges._bandEdges(o.sqrtPriceX96, DEFAULT_BAND_BPS);
+        uint256 c = BandMeter.contributionAt(
+            LOT,
+            TickMath.getSqrtPriceAtTick(LOWER),
+            TickMath.getSqrtPriceAtTick(BOOK_HALF_WIDTH),
+            o.sqrtPriceX96,
+            eAsk
+        );
+        uint256 claims = manager.balanceOf(address(hook), bookKey.currency1.toId());
+        _swap(bookKey, false, CHARGED_IN);
+        uint256 fee = manager.balanceOf(address(hook), bookKey.currency1.toId()) - claims;
+
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, -int256(uint256(LOT / 2)), saltB);
+
+        uint256 paid = _paidBack(saltA, o.sqrtPriceX96) + _paidBack(saltB, o.sqrtPriceX96);
+        uint256 counterfactual =
+            _specFeeIn(uint256(-CHARGED_IN), _specRate(o.pricedAsk > c ? o.pricedAsk - c : 0));
+        uint256 saved = counterfactual > fee ? counterfactual - fee : 0;
+        assertGt(saved, 0, "premise: the second lot suppressed the swap's rate");
+        assertLe(saved, paid + 3, "saved <= refunds + forfeits + one unit per swap and per lot");
+    }
+
+    // ------------------------------------------------------------------------------------------------ X-01, X-07
+
+    /// @notice Property X-01: a young lot present while the ask is short and surcharged refunds, for each block it was
+    ///         present at, `max(individual, share)` of SPEC 8.3, taken in token1 from the withdrawal, joining this
+    ///         block's `S_ask` and the receipt's `refunded1`.
+    /// @dev Expected values are SPEC 8.3 written out over the hook's ring records (`_specRefund1`), with the
+    ///      counterfactual ramp unfloored and the fees actually charged, `F`, read from the ring record.
+    function test_X01_refundMatchesSpec() public {
+        vm.roll(vm.getBlockNumber() + 1);
+        _modify(int256(uint256(LOT)));
+        uint256 addBlock = vm.getBlockNumber();
+        _surchargedBlocks(3);
+        vm.roll(vm.getBlockNumber() + 1);
+        _poke();
+        uint256 expected1 = _specRefund1(addBlock, LOT);
+        uint256 sBefore = hook.openOf(bookId).surchargeAsk;
+
+        _modify(-int256(uint256(LOT)));
+
+        DepthReceipt memory r = hook.receiptOf(bookId, _key());
+        assertGt(expected1, 0, "premise: the young lot suppressed part of the ask surcharge");
+        assertEq(r.refunded1, expected1, "refund = SPEC 8.3 over the lot's blocks");
+        assertEq(r.refunded0, 0, "no bid surcharge, no bid refund");
+        assertGe(hook.openOf(bookId).surchargeAsk - sBefore, expected1, "the refund joins S_ask");
+    }
+
+    /// @notice Property X-07: the ghost book holds exactly the unexpired lots: an add writes `+x` at its lower tick and
+    ///         `-x` at its upper tick and joins `active` when its range holds the pointer's tick; a partial removal
+    ///         reverses what it draws.
+    function test_X07_ghostTracksLots() public {
+        vm.roll(vm.getBlockNumber() + 1);
+        _poke();
+        int128 x = int128(uint128(LOT));
+
+        (,,, uint256 queuedBefore) = hook.ghostOf(bookId);
+        _modify(int256(uint256(LOT)));
+        (int24 tick, uint128 active,, uint256 queued) = hook.ghostOf(bookId);
+        int128 netLower = hook.youngNetAt(bookId, LOWER);
+        int128 netUpper = hook.youngNetAt(bookId, BOOK_HALF_WIDTH);
+        _modify(-int256(uint256(LOT / 4)));
+        (, uint128 activeAfter,,) = hook.ghostOf(bookId);
+
+        assertEq(tick, 0, "premise: the pointer sits at price 1");
+        assertEq(netLower, x, "+x at the lower tick");
+        assertEq(netUpper, -x, "-x at the upper tick");
+        assertEq(active, LOT, "the range holds the pointer's tick");
+        assertEq(queued - queuedBefore, 1, "one lot queued");
+        assertEq(activeAfter, LOT - LOT / 4, "a removal reverses its draw");
+        assertEq(hook.youngNetAt(bookId, LOWER), x - int128(uint128(LOT / 4)), "and its net");
+    }
+
+    /// @notice Property X-07: `Yhat` at an open lies in `[exact - steps, exact]`, where `exact` is the young lot's
+    ///         exact ask contribution; `cup` and the down-rounded contribution bracket the exact value.
+    function test_X07_yhatWithinWalkSteps() public {
+        vm.roll(vm.getBlockNumber() + 1);
+        _modify(int256(uint256(LOT)));
+        vm.roll(vm.getBlockNumber() + 1);
+        _poke();
+        BlockRecord memory rec = hook.blockRecordOf(bookId, vm.getBlockNumber());
+        (, uint160 eAsk) = BandEdges._bandEdges(rec.sqrtPriceX96, DEFAULT_BAND_BPS);
+        uint160 sl = TickMath.getSqrtPriceAtTick(LOWER);
+        uint160 su = TickMath.getSqrtPriceAtTick(BOOK_HALF_WIDTH);
+        uint256 down = BandMeter.contributionAt(LOT, sl, su, rec.sqrtPriceX96, eAsk);
+        uint256 steps = _walk(eAsk, 0).steps;
+
+        uint256 yhat = rec.youngAsk;
+
+        assertGt(yhat, 0, "premise: the young lot is in the ask band");
+        assertLe(yhat, BandMeter.contributionAtUp(LOT, sl, su, rec.sqrtPriceX96, eAsk), "Yhat <= exact");
+        assertGe(yhat + steps + 1, down, "Yhat >= exact - steps");
+        assertEq(rec.youngBid, 0, "nothing young on the bid");
+    }
+
+    /// @notice Property X-07: an open expires at most `EXPIRY_PER_OPEN` matured lots, leaving the rest in the ghost
+    ///         book until `expire` catches up; expiry empties the ghost book of what the lots still hold.
+    function test_X07_backlogOverstatesYhat() public {
+        vm.roll(vm.getBlockNumber() + 1);
+        uint256 lots = EXPIRY_PER_OPEN + 2;
+        for (uint256 i; i < lots; i++) {
+            vm.roll(vm.getBlockNumber() + 1);
+            _modify(int256(uint256(LOT / lots)));
+        }
+        vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS + lots);
+        (,, uint256 headBefore,) = hook.ghostOf(bookId);
+
+        _poke();
+        (,, uint256 headAfterOpen,) = hook.ghostOf(bookId);
+        (, uint128 backlogActive,,) = hook.ghostOf(bookId);
+        uint256 expired = hook.expire(bookId, lots);
+        (, uint128 activeAfter, uint256 head, uint256 queued) = hook.ghostOf(bookId);
+
+        assertEq(headAfterOpen - headBefore, EXPIRY_PER_OPEN, "the open expires at most EXPIRY_PER_OPEN");
+        assertGt(backlogActive, 0, "the backlog is still in the ghost book");
+        assertEq(expired, queued - headAfterOpen, "expire catches up the rest");
+        assertGe(expired, lots - EXPIRY_PER_OPEN, "including the test's own backlog");
+        assertEq(head, queued, "queue current");
+        assertEq(activeAfter, 0, "ghost book empty");
+        assertEq(hook.youngNetAt(bookId, LOWER), 0, "no young net left");
+    }
+
+    /// @notice Property X-07: with a lagging queue, `Yhat` at an open is at least its value once the queue is current:
+    ///         matured lots left in the ghost book can only overstate it.
+    /// @dev More matured lots than two opens expire, plus one fresh young lot so the ring is active and the open walks
+    ///      the ghost book. The same block is opened twice from one state snapshot: once with the backlog, once after
+    ///      `expire` catches it up.
+    function test_X07_backlogYhatAtLeastCurrent() public {
+        uint256 lots = 2 * EXPIRY_PER_OPEN + 3;
+        for (uint256 i; i < lots; i++) {
+            vm.roll(vm.getBlockNumber() + 1);
+            _modify(int256(uint256(LOT / lots)));
+        }
+        vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS + lots);
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, int256(uint256(LOT / lots)), bytes32(uint256(7)));
+        vm.roll(vm.getBlockNumber() + 1);
+        uint256 state = vm.snapshotState();
+        _poke();
+        uint256 lagging = hook.blockRecordOf(bookId, vm.getBlockNumber()).youngAsk;
+        (,, uint256 head, uint256 queued) = hook.ghostOf(bookId);
+        vm.revertToState(state);
+
+        hook.expire(bookId, type(uint256).max);
+        _poke();
+
+        uint256 current = hook.blockRecordOf(bookId, vm.getBlockNumber()).youngAsk;
+        assertLt(head, queued - 1, "premise: a backlog remains after the open");
+        assertGt(current, 0, "premise: the fresh lot is measured");
+        assertGt(lagging, current, "a backlog overstates Yhat, never understates it");
+    }
+
+    /// @notice Property X-07: the pointer follows v4's tick convention at an exact tick price: a price that rises to
+    ///         exactly a young range's lower tick lands `slot0` on that tick, inside the range; one that falls to it lands
+    ///         one tick below, outside.
+    function test_X07_pointerAtTickBoundary() public {
+        int24 lower = DEFAULT_TICK_SPACING;
+        vm.roll(vm.getBlockNumber() + 1);
+        _poke();
+        router.modifyLiquidity(
+            bookKey,
+            ModifyLiquidityParams({
+                tickLower: lower,
+                tickUpper: lower + DEFAULT_TICK_SPACING,
+                liquidityDelta: int256(uint256(LOT)),
+                salt: SALT
+            }),
+            ""
+        );
+        uint160 atLower = TickMath.getSqrtPriceAtTick(lower);
+        _swapTo(false, atLower);
+        vm.roll(vm.getBlockNumber() + 1);
+        _poke();
+        (int24 upTick, uint128 upActive,,) = hook.ghostOf(bookId);
+        _swapTo(false, TickMath.getSqrtPriceAtTick(lower + DEFAULT_TICK_SPACING / 2));
+        _swapTo(true, atLower);
+        vm.roll(vm.getBlockNumber() + 1);
+
+        _poke();
+
+        (int24 downTick, uint128 downActive,,) = hook.ghostOf(bookId);
+        assertEq(upTick, lower, "rising to the tick lands on it");
+        assertEq(upActive, LOT, "inside [lower, upper)");
+        assertEq(downTick, lower - 1, "falling to the tick lands below it");
+        assertEq(downActive, 0, "outside the range");
+    }
+
+    /// @notice Property X-06: lots placed just outside the band, where the open measures nothing of them, then moved
+    ///         into it by the price, are measured at the next open by the ghost walk and, removed young, refund at least
+    ///         that block's joint discount `J` together, however they are split.
+    /// @dev Three lots one spacing above the ask edge; one block's swap lifts the price two spacings, so the next open's
+    ///      band covers them; a surcharged ask swap in that block makes `V`. `J` is SPEC 8.3 written out over the ring
+    ///      record of that block; the token0 part of the refunds is valued at its open price, rounded down.
+    function test_X06_movedInLotsPayJoint() public {
+        int24 sp = DEFAULT_TICK_SPACING;
+        int24 lower = 4 * sp;
+        uint256 parts = 3;
+        vm.roll(vm.getBlockNumber() + 1);
+        _poke();
+        for (uint256 i; i < parts; i++) {
+            _modifyAt(lower, lower + sp, int256(uint256(LOT / parts)), bytes32(i + 1));
+        }
+        vm.roll(vm.getBlockNumber() + 1);
+        _swapTo(false, TickMath.getSqrtPriceAtTick(2 * sp));
+        vm.roll(vm.getBlockNumber() + 1);
+        _swap(bookKey, false, CHARGED_IN);
+        uint256 q = vm.getBlockNumber();
+        vm.roll(vm.getBlockNumber() + 1);
+        _poke();
+        BlockRecord memory rec = hook.blockRecordOf(bookId, q);
+        uint256 j = _specDiscount(
+            rec.volumeAsk, rec.pricedAsk > rec.youngAsk ? rec.pricedAsk - rec.youngAsk : 0, rec.feesAsk
+        );
+        uint256 refunds;
+
+        for (uint256 i; i < parts; i++) {
+            _modifyAt(lower, lower + sp, -int256(uint256(LOT / parts)), bytes32(i + 1));
+            DepthReceipt memory r = hook.receiptOf(
+                bookId, V4Position.calculatePositionKey(address(router), lower, lower + sp, bytes32(i + 1))
+            );
+            refunds += r.refunded1
+            + FullMath.mulDiv(
+                FullMath.mulDiv(r.refunded0, rec.sqrtPriceX96, 1 << 96), rec.sqrtPriceX96, 1 << 96
+            );
+        }
+
+        assertGt(rec.youngAsk, 0, "premise: the moved-in lots are measured at the open");
+        assertGt(j, 0, "premise: a positive joint discount");
+        assertGe(refunds, j, "the split lots refund at least J");
+    }
+
     // ------------------------------------------------------------------------------------------------ helpers
 
     /// @notice Adds or removes liquidity on the direct position `[LOWER, BOOK_HALF_WIDTH)`.
@@ -275,6 +593,32 @@ contract ExitTest is Books {
             ModifyLiquidityParams({
                 tickLower: LOWER, tickUpper: BOOK_HALF_WIDTH, liquidityDelta: delta, salt: SALT
             }),
+            ""
+        );
+    }
+
+    /// @notice What a direct-router position on `[LOWER, BOOK_HALF_WIDTH)` paid back on exit, in token1: its refunds and
+    ///         forfeits, the token0 part valued at `p`, rounded down.
+    /// @param salt The position's salt.
+    /// @param p The price to value token0 at, as sqrtPriceX96.
+    /// @return The amount, in token1.
+    function _paidBack(bytes32 salt, uint160 p) internal view returns (uint256) {
+        DepthReceipt memory r = hook.receiptOf(
+            bookId, V4Position.calculatePositionKey(address(router), LOWER, BOOK_HALF_WIDTH, salt)
+        );
+        uint256 token0 = r.refunded0 + r.forfeited0;
+        return r.refunded1 + r.forfeited1 + FullMath.mulDiv(FullMath.mulDiv(token0, p, 1 << 96), p, 1 << 96);
+    }
+
+    /// @notice Adds or removes liquidity on any range and salt through the direct router.
+    /// @param lower Lower tick.
+    /// @param upper Upper tick.
+    /// @param delta The liquidity change.
+    /// @param salt The position's salt.
+    function _modifyAt(int24 lower, int24 upper, int256 delta, bytes32 salt) internal {
+        router.modifyLiquidity(
+            bookKey,
+            ModifyLiquidityParams({tickLower: lower, tickUpper: upper, liquidityDelta: delta, salt: salt}),
             ""
         );
     }
@@ -296,6 +640,18 @@ contract ExitTest is Books {
                 liquidityDelta: 0,
                 salt: POKE_SALT
             }),
+            ""
+        );
+    }
+
+    /// @notice Swaps until the price reaches `limit` exactly: an exact-input swap larger than the book between.
+    /// @param zeroForOne The direction.
+    /// @param limit The price to stop at, as sqrtPriceX96.
+    function _swapTo(bool zeroForOne, uint160 limit) internal {
+        swapRouter.swap(
+            bookKey,
+            SwapParams({zeroForOne: zeroForOne, amountSpecified: -SWEEP_IN, sqrtPriceLimitX96: limit}),
+            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
             ""
         );
     }
@@ -334,6 +690,90 @@ contract ExitTest is Books {
             );
             f += FullMath.mulDiv(c, e.wAsk, RATE_SCALE);
         }
+    }
+
+    /// @notice SPEC 8.2 written out for the ask side with the per-block combined amount: at each entry after the older
+    ///         add and before the current block, the young amount present at its open (`older` from `olderBlock`, plus
+    ///         `younger` from `youngerBlock`) is priced as one amount.
+    /// @param olderBlock The older lot's add block.
+    /// @param older The amount drawn from the older lot.
+    /// @param youngerBlock The younger lot's add block.
+    /// @param younger The amount drawn from the younger lot.
+    /// @return f Forfeit, in token1.
+    function _specForfeitCombined1(uint256 olderBlock, uint128 older, uint256 youngerBlock, uint128 younger)
+        internal
+        view
+        returns (uint256 f)
+    {
+        uint256 n = hook.entryCount(bookId);
+        for (uint256 i; i < n; i++) {
+            Entry memory e = hook.entryAt(bookId, i);
+            if (e.blockNumber <= olderBlock || e.blockNumber >= vm.getBlockNumber() || e.wAsk == 0) continue;
+            uint128 y = older + (e.blockNumber > youngerBlock ? younger : 0);
+            (, uint160 eAsk) = BandEdges._bandEdges(e.sqrtPriceX96, DEFAULT_BAND_BPS);
+            uint256 c = BandMeter.contributionAt(
+                y,
+                TickMath.getSqrtPriceAtTick(LOWER),
+                TickMath.getSqrtPriceAtTick(BOOK_HALF_WIDTH),
+                e.sqrtPriceX96,
+                eAsk
+            );
+            f += FullMath.mulDiv(c, e.wAsk, RATE_SCALE);
+        }
+    }
+
+    /// @notice SPEC 8.3 written out for the ask side: for each ring record after `addBlock` up to the current block,
+    ///         `max(individual, share)` on the amount `y`, with the counterfactual ramp unfloored and `F`, the fees charged.
+    /// @param addBlock The lot's add block.
+    /// @param y The young amount.
+    /// @return refund Refund owed, in token1.
+    function _specRefund1(uint256 addBlock, uint128 y) internal view returns (uint256 refund) {
+        for (uint256 q = addBlock + 1; q <= vm.getBlockNumber(); q++) {
+            BlockRecord memory rec = hook.blockRecordOf(bookId, q);
+            if (rec.blockNumber != q || rec.flags & FLAG_EXACT_ASK == 0 || rec.volumeAsk == 0) continue;
+            (, uint160 eAsk) = BandEdges._bandEdges(rec.sqrtPriceX96, DEFAULT_BAND_BPS);
+            uint160 sl = TickMath.getSqrtPriceAtTick(LOWER);
+            uint160 su = TickMath.getSqrtPriceAtTick(BOOK_HALF_WIDTH);
+            uint256 c = BandMeter.contributionAt(y, sl, su, rec.sqrtPriceX96, eAsk);
+            uint256 cup = BandMeter.contributionAtUp(y, sl, su, rec.sqrtPriceX96, eAsk);
+            uint256 absent = rec.forfeitedAsk + c;
+            uint256 individual = _specDiscount(
+                rec.volumeAsk, rec.pricedAsk > absent ? rec.pricedAsk - absent : 0, rec.feesAsk
+            );
+            uint256 share;
+            if (rec.youngAsk != 0) {
+                uint256 j = _specDiscount(
+                    rec.volumeAsk,
+                    rec.pricedAsk > rec.youngAsk ? rec.pricedAsk - rec.youngAsk : 0,
+                    rec.feesAsk
+                );
+                share = (j * cup + rec.youngAsk - 1) / rec.youngAsk;
+            }
+            refund += individual > share ? individual : share;
+        }
+    }
+
+    /// @notice `max(0, floor(V * rate_u(P') / PIPS) - F)` at the default config, the SPEC 5.3 ramp unfloored (SPEC 8.3).
+    /// @param volume Surcharged volume, in token1.
+    /// @param pPrime Counterfactual priced depth, in token1.
+    /// @param fees Fees actually charged on the side in the block, `F`.
+    /// @return The discount, in token1.
+    function _specDiscount(uint256 volume, uint256 pPrime, uint256 fees) internal pure returns (uint256) {
+        uint256 den = uint256(DEFAULT_TARGET) * (10_000 - DEFAULT_THRESHOLD_BPS);
+        if (pPrime * 10_000 >= den) return 0;
+        uint256 counterfactual =
+            FullMath.mulDiv(volume, DEFAULT_MAX_RATE_PIPS * (den - pPrime * 10_000), den * PIPS);
+        return counterfactual > fees ? counterfactual - fees : 0;
+    }
+
+    /// @notice SPEC 6.1 written out: `ceil(A * r / (PIPS + r))`, waived when it would consume the whole input.
+    /// @param a Gross input `A`, in the input currency.
+    /// @param r Rate, in pips.
+    /// @return The fee, in the input currency.
+    function _specFeeIn(uint256 a, uint256 r) internal pure returns (uint256) {
+        if (r == 0) return 0;
+        uint256 fee = (a * r + PIPS + r - 1) / (PIPS + r);
+        return fee >= a ? 0 : fee;
     }
 
     /// @notice SPEC 5.3 written out at the default config: `floor(maxRatePips * num / den)` when `num > 0`.

@@ -28,6 +28,8 @@ contract OpenGasTest is Books {
     function test_G01_firstCallHealthy() public {
         _balanced();
         vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS + 1);
+        // The book's lots matured; expiring them is the `expire` row, so this row is the steady state.
+        hook.expire(bookId, type(uint256).max);
 
         vm.startSnapshotGas(GROUP, "firstCallHealthy");
         _swap(bookKey, true, SWAP_IN);
@@ -39,6 +41,8 @@ contract OpenGasTest is Books {
     function test_G01_firstCallShort() public {
         _thinAsk();
         vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS + 1);
+        // The book's lots matured; expiring them is the `expire` row, so this row is the steady state.
+        hook.expire(bookId, type(uint256).max);
 
         vm.startSnapshotGas(GROUP, "firstCallShort");
         _swap(bookKey, true, SWAP_IN);
@@ -46,7 +50,7 @@ contract OpenGasTest is Books {
     }
 
     /// @notice Property G-01: first call of a block while the ring is active (an add within `minStayBlocks`), so
-    ///         both sides walk `FULL` and the open writes a four-slot ring record. Phase 5 adds the ghost walk here.
+    ///         both sides walk `FULL`, the open writes a four-slot ring record, and the ghost walk measures `Yhat`.
     function test_G01_firstCallRingActive() public {
         _thinAsk();
         vm.roll(vm.getBlockNumber() + 1);

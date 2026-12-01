@@ -7,7 +7,14 @@ import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 
 import {Withheld} from "../../src/libraries/Withheld.sol";
-import {BPS, OpenState, PoolConfig, WithheldState} from "../../src/types/LowtideTypes.sol";
+import {
+    BPS,
+    FLAG_RAISED_ASK,
+    FLAG_RAISED_BID,
+    OpenState,
+    PoolConfig,
+    WithheldState
+} from "../../src/types/LowtideTypes.sol";
 import {Books} from "../utils/Books.sol";
 
 /// @title OpenHandler
@@ -111,13 +118,14 @@ contract OpenHandler is Books {
     }
 
     /// @notice Hash of everything an open measured and priced: every `OpenState` field except `S`, which grows with
-    ///         each surcharged swap and forfeit in the block (SPEC 6.3, 8.2), and the forfeited depth `X`, which grows
-    ///         with each young exit in the block (SPEC 8.2).
+    ///         each surcharged swap and forfeit in the block (SPEC 6.3, 8.2), and the forfeited depth `X` with its raised
+    ///         bits, which a young exit in the block sets (SPEC 5.3, 8.2). Every measured and priced field is compared.
     /// @param o An open.
     /// @return The hash.
     function measurementHash(OpenState memory o) public pure returns (bytes32) {
         (o.surchargeBid, o.surchargeAsk) = (0, 0);
         (o.forfeitedBid, o.forfeitedAsk) = (0, 0);
+        o.flags &= ~(FLAG_RAISED_BID | FLAG_RAISED_ASK);
         return keccak256(abi.encode(o));
     }
 
