@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.19, 2026-12-01. Status: normative.
+Version 1.1.20, 2026-12-01. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -241,7 +241,7 @@ On Unichain, transactions are ordered by priority fee within each 200 ms flashbl
 
 ### 8.5 Aged removals
 
-Add the removed amount's contributions to `W` (section 5.1). If the side's rate in force at the removal is positive, add them to the receipt's `withdrawnInShortfall_s`. The rate in force is the rate a swap at that moment would pay: the open's `r_s(b)`, raised by any earlier young exit in the block (section 5.3).
+Add the removed amount's contributions to `W` (section 5.1). If the side's rate in force at the removal is positive, add them to the receipt's `withdrawnInShortfall_s`. The rate in force is the rate a swap at that moment would pay: the open's `r_s(b)`, raised by any earlier young exit in the block (section 5.3), including the young part of the same removal, so splitting a removal into young and aged calls changes nothing.
 
 ## 9. Receipts
 
@@ -265,15 +265,15 @@ struct Receipt {
 }
 ```
 
-Every field is cumulative and never decreases (property E-01). `receiptOf(poolId, positionKey)` returns settled values; `pendingReceipt(poolId, positionKey, maxEntries)` is a view that includes unsettled entries. A position is identified by its pool and its v4 position key, as for `settle` (section 7.3). Contracts that gate on receipts call `settle` first and compare two snapshots, never a single reading. Two more views complete the interface `IDepthReceipt`: `ownerOf(poolId, positionKey)`, the address `claim` pays (the position's sender, or the owner of its PositionManager NFT), and `isSettled(poolId, positionKey)`, true when the position has no unsettled entry.
+Every field is cumulative and never decreases (property E-01). `receiptOf(poolId, positionKey)` returns settled values; `pendingReceipt(poolId, positionKey, maxEntries)` is a view that includes unsettled entries. A position is identified by its pool and its v4 position key, as for `settle` (section 7.3). Contracts that gate on receipts call `settle` first and compare two snapshots, never a single reading. The interface `IDepthReceipt` also carries `ownerOf(poolId, positionKey)`, the address `claim` pays (the position's sender, or the owner of its PositionManager NFT); `isSettled(poolId, positionKey)`, true when the position has no unsettled entry; `hasYoungLots(poolId, positionKey)`, true while any of its liquidity is younger than `k`; and the permissionless `settle` of section 7.3, so a consumer can settle and read in one call.
 
 ## 10. Consumer: `ReceiptGatedIncentives`
 
-A sponsor (an issuer or a DAO incentive program) deploys the contract for one pool and one budget token, with `ratePerBidDepth`, `ratePerAskDepth` (budget-token units per `1e18` units of supplied depth) and `windowBlocks` fixed at construction; anyone may `fund` the budget. The owner of a position (`ownerOf`) calls `register(positionKey)`, which requires a settled position (`isSettled`) and snapshots its receipt. After `windowBlocks`, `claimIncentive(positionKey)`, again by the owner of a settled position, pays
+A sponsor (an issuer or a DAO incentive program) deploys the contract for one pool and one budget token, with `ratePerBidDepth`, `ratePerAskDepth` (budget-token units per `1e18` units of supplied depth) and `windowBlocks` fixed at construction; anyone may `fund` the budget. The owner of a position (`ownerOf`) calls `register(positionKey, maxEntries)`, which settles the position itself (`settle`, up to `maxEntries`), requires it settled (`isSettled`), and snapshots its receipt. After `windowBlocks`, `claimIncentive(positionKey, maxEntries)`, again by the owner, settles the same way, requires the position settled and holding no young liquidity (`hasYoungLots` false, so depth that could still exit young is never paid), and pays
 
 `floor(ratePerBidDepth * dSuppliedBid / 1e18) + floor(ratePerAskDepth * dSuppliedAsk / 1e18)`
 
-over the receipt's deltas since the snapshot, capped by the remaining budget, and pays zero if the window shows any refund, any forfeit, or any withdrawal during a shortfall. Each claim takes a new snapshot, so windows chain. Its errors are named for the broken rule: `NotPositionOwner`, `PositionNotSettled`, `NoWindow` (no window registered) and `WindowOpen(endBlock)`. It reads LOWTIDE only through `IDepthReceipt`. Its purpose is to prove the receipt is a primitive another contract can price against (property E-04).
+over the receipt's deltas since the snapshot, each side saturating at the remaining budget before the sum is capped by it, and pays zero if the window shows any refund, any forfeit, or any withdrawal during a shortfall. Each claim takes a new snapshot, so windows chain. `fund` credits the budget with what the contract actually received. `windowBlocks` is at most `2^32`. Its errors are named for the broken rule: `NotPositionOwner`, `PositionNotSettled`, `PositionYoung`, `NoWindow` (no window registered), `WindowOpen(endBlock)` and `WindowTooLong`. It reads LOWTIDE only through `IDepthReceipt`. Its purpose is to prove the receipt is a primitive another contract can price against (property E-04).
 
 ## 11. Hook permissions
 
@@ -340,6 +340,7 @@ Bunni v2 lost about $8.4M in September 2025 to rounding directions that were saf
 12. A young exit raises the rest of its block's rate on its side (section 5.3), and a re-add in the same block is not present at that block's open, so it does not lower it back; letting it would reopen the remove-before-swap spoof. An LP can therefore remove a young lot as each block's first call and re-add it at once: the block then prices as if that lot were absent, while the re-added liquidity still fills swaps. Takers never pay more than they would if the lot did not exist, the extra surcharge goes to the liquidity present at the open less `X`, the cycler pays gas every block and its lot never ages, and its own refund and forfeit stay zero only because no volume preceded each exit. Liquidity that wants to count toward the rate stays put.
 13. A forfeit's claimed part is taken from whoever removes the young liquidity (section 8.2). A PositionManager position sold while young carries its seller's claimed earnings: the buyer's young exit pays them back. A forfeit larger than the removal's principal is waived above the principal.
 14. `ReceiptGatedIncentives` has no sponsor withdrawal: a budget once funded is spent only on claims. A sponsor that wants an exit funds in tranches.
+15. `ReceiptGatedIncentives` keys a window by position, not by owner: a PositionManager NFT sold mid-window passes the whole window to the buyer, who claims it. Owners claim before they sell.
 
 ## 15. Amending this spec
 
