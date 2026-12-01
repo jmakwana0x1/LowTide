@@ -9,7 +9,7 @@ src/
   LowtideHook.sol                 Hook entrypoints, permissions, registration, claims (SPEC 2, 3, 6, 7.4, 11)
   interfaces/
     ILowtide.sol                  External API: createPool, settle, claim, views, events, errors
-    IDepthReceipt.sol             Receipt read interface for consumers (SPEC 9)
+    IDepthReceipt.sol             Receipt, owner and settlement reads for consumers (SPEC 9)
   libraries/
     BandMeter.sol                 Ported KEEL DepthLib walk + contributionAt, reading StateLibrary (SPEC 4)
     BandEdges.sol                 _bandEdges, stepBound (ported), sqrt constants (SPEC 1, 2.3)
@@ -43,7 +43,7 @@ docs/          Spec, properties, phases, testing, decisions, threat model, prior
 
 ## 2. Contract boundaries
 
-`LowtideHook` is the only contract that holds funds or state. Libraries are `internal` except whole operations that are linked and reached by `delegatecall` against the hook's storage to keep its runtime code under EIP-170 (ADR-016): `BandMeter.walk`, `BlockOpen.open`, `EntryLog.close`, `ExitPricing.priceExit`, and `PositionLedger.settle`, `previewReceipt`, `recordAdd` and `recordSegment`. They hold nothing. `ReceiptGatedIncentives` is a separate contract that only reads `IDepthReceipt` and holds the sponsor's budget.
+`LowtideHook` is the only contract that holds funds or state. Libraries are `internal` except whole operations that are linked and reached by `delegatecall` against the hook's storage to keep its runtime code under EIP-170 (ADR-016): `BandMeter.walk`, `BlockOpen.open`, `EntryLog.close`, `ExitPricing.priceExit`, `GhostBook.expire` and `advancePointer`, and `PositionLedger.settle`, `previewReceipt`, `recordAdd` and `recordSegment`. They hold nothing. `ReceiptGatedIncentives` is a separate contract that only reads `IDepthReceipt` (`receiptOf`, `ownerOf`, `isSettled`) and holds the sponsor's budget; it pays by its own state before any transfer, and never calls the hook except to read.
 
 Dependencies, pinned by commit in `foundry.lock`: `Uniswap/v4-core`, `Uniswap/v4-periphery` (`HookMiner`), `OpenZeppelin/uniswap-hooks` v1.1.1 (`BaseHook`, `SafeCallback`), `Vectorized/solady` (`FixedPointMathLib.sqrt` for `stepBound`), `foundry-rs/forge-std`, `a16z/halmos-cheatcodes`, `Recon-Fuzz/chimera`.
 

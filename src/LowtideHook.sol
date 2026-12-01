@@ -67,6 +67,7 @@ import {
     FLAG_RAISED_BID,
     GhostState,
     LedgerCursor,
+    Lot,
     LotBook,
     MAX_BAND_BPS,
     MAX_HALF_LIFE_BLOCKS,
@@ -186,6 +187,7 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     /// @inheritdoc ILowtide
     function settle(PoolId poolId, bytes32 positionKey, uint256 maxEntries)
         external
+        override(ILowtide, IDepthReceipt)
         returns (uint256 earned0, uint256 earned1)
     {
         (earned0, earned1) = _settle(poolId, positionKey, maxEntries);
@@ -302,6 +304,30 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     /// @inheritdoc ILowtide
     function youngNetAt(PoolId poolId, int24 tick) external view returns (int128) {
         return _ghost[poolId].youngNet[tick];
+    }
+
+    /// @inheritdoc IDepthReceipt
+    function ownerOf(PoolId poolId, bytes32 positionKey) external view returns (address owner) {
+        PositionMeta storage meta = _positions[_ledgerId(poolId, positionKey)];
+        if (meta.sender != address(0)) owner = _ownerOf(meta);
+    }
+
+    /// @inheritdoc IDepthReceipt
+    function isSettled(PoolId poolId, bytes32 positionKey) external view returns (bool settled) {
+        bytes32 id = _ledgerId(poolId, positionKey);
+        settled = _positions[id].sender != address(0) && _cursors[id].nextEntry >= _entries[poolId].length;
+    }
+
+    /// @inheritdoc IDepthReceipt
+    function hasYoungLots(PoolId poolId, bytes32 positionKey) external view returns (bool young) {
+        LotBook storage book = _lots[_ledgerId(poolId, positionKey)];
+        uint256 minStay = _configs[poolId].minStayBlocks;
+        // Lots are in add order, so the young ones are the newest; bounded by minStay young lots, one per block.
+        for (uint256 i = book.lots.length; i > book.firstLive; i--) {
+            Lot storage lot = book.lots[i - 1];
+            if (block.number - lot.addBlock >= minStay) return false;
+            if (lot.liquidity != 0) return true;
+        }
     }
 
     /// @inheritdoc IDepthReceipt
@@ -851,8 +877,8 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
             PositionLedger.AddArgs({
                 ledgerId: id,
                 added: added,
-                rateBid: open.rateBid,
-                rateAsk: open.rateAsk,
+                rateBid: _rateFor(poolId, true),
+                rateAsk: _rateFor(poolId, false),
                 tickLower: params.tickLower,
                 tickUpper: params.tickUpper,
                 sqrtPriceX96: open.sqrtPriceX96,

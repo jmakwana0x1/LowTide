@@ -34,6 +34,7 @@ import {BandEdges} from "./BandEdges.sol";
 import {BandMeter} from "./BandMeter.sol";
 import {GhostBook} from "./GhostBook.sol";
 import {PositionLedger} from "./PositionLedger.sol";
+import {RateCurve} from "./RateCurve.sol";
 import {Withheld} from "./Withheld.sol";
 
 /// @title ExitPricing
@@ -171,8 +172,38 @@ library ExitPricing {
         // block.number < 2^48 on every chain this hook targets, below 2^64.
         // forge-lint: disable-next-line(unsafe-typecast)
         receipt.lastChangeBlock = uint64(block.number);
+        if (parts.length != 0) {
+            (take0, take1) = _priceYoung(a, parts, receipt, owed, cursor, segments, entries, ring, open);
+        }
+        // After the young part, so the aged part is judged against the rate its own young exit raised (SPEC 8.5).
         if (aged != 0) _withholdAged(a, aged, receipt, open, withheld);
-        if (parts.length == 0) return (0, 0);
+    }
+
+    /// @notice Prices a removal's young parts: segments, the ring pass, the forfeited depth and raised rate, and the
+    ///         refund and forfeit collected from the principal.
+    /// @dev SPEC 8.2, 8.3 and 5.3.
+    /// @param a The removal's fixed inputs.
+    /// @param parts The young parts, youngest first.
+    /// @param receipt The position's receipt.
+    /// @param owed The position's owed amounts.
+    /// @param cursor The position's cursor.
+    /// @param segments The position's segments.
+    /// @param entries The pool's entries.
+    /// @param ring The pool's ring of block records.
+    /// @param open The pool's open state for this block.
+    /// @return take0 Taken from the withdrawal in token0.
+    /// @return take1 Taken from the withdrawal in token1.
+    function _priceYoung(
+        ExitArgs memory a,
+        YoungPart[] memory parts,
+        Receipt storage receipt,
+        Owed storage owed,
+        LedgerCursor storage cursor,
+        Segment[] storage segments,
+        Entry[] storage entries,
+        BlockRecord[RING_SIZE] storage ring,
+        OpenState storage open
+    ) private returns (uint256 take0, uint256 take1) {
         uint128 young = _reduceSegments(segments, cursor.firstSegment, parts);
         Pass memory pass = _ringPass(entries, ring, parts, cursor.nextEntry, a);
         if (pass.xBid != 0 || pass.xAsk != 0) {
@@ -504,8 +535,8 @@ library ExitPricing {
 
     /// @notice Credits an aged removal's band contribution to withheld depth, and to the receipt during a shortfall.
     /// @dev SPEC 5.1 and 8.5: both sides' contributions at the block's open price join `W`, so the removal alone never
-    ///      switches the surcharge on (R-04). A side whose rate is positive records them as `withdrawnInShortfall`
-    ///      (E-03).
+    ///      switches the surcharge on (R-04). A side whose rate in force is positive (`_inShortfall`) records them as
+    ///      `withdrawnInShortfall` (E-03).
     /// @param a The removal's fixed inputs.
     /// @param aged The aged liquidity removed.
     /// @param receipt The position's receipt.
@@ -526,17 +557,40 @@ library ExitPricing {
         uint256 cBid = BandMeter.contributionAt(aged, sl, su, p, eBid);
         uint256 cAsk = BandMeter.contributionAt(aged, sl, su, p, eAsk);
         Withheld.accrue(withheld, block.number, a.halfLife, cBid, cAsk);
-        if (open.rateBid != 0) {
+        if (_inShortfall(open, true, a)) {
             receipt.withdrawnInShortfallBid =
                 PositionLedger._saturatingAdd(receipt.withdrawnInShortfallBid, cBid);
         }
-        if (open.rateAsk != 0) {
+        if (_inShortfall(open, false, a)) {
             receipt.withdrawnInShortfallAsk =
                 PositionLedger._saturatingAdd(receipt.withdrawnInShortfallAsk, cAsk);
         }
         // No external call precedes this event in the removal's pricing; the lint sees the delegatecall's caller.
         // forge-lint: disable-next-line(reentrancy-events)
         emit ILowtide.Withheld(a.poolId, a.positionKey, cBid, cAsk);
+    }
+
+    /// @notice Whether a side's rate in force is positive: the open's rate, raised by the block's young exits so far.
+    /// @dev SPEC 8.5 and 5.3. The raised rate is never below the open's, so a positive open rate settles it; otherwise
+    ///      the side is short now only if a young exit set its raised bit on an exact side and `rate(max(P - X, 0))` is
+    ///      positive, floored as SPEC 13 "Rate" rounds. Called after this removal's young part added its forfeited depth,
+    ///      so the aged part is judged against the rate its own young exit raised (SPEC 8.5).
+    /// @param open The pool's open state for this block.
+    /// @param bid True for the bid side.
+    /// @param a The removal's fixed inputs, for the pool's curve.
+    /// @return Whether the side's rate in force is positive.
+    function _inShortfall(OpenState storage open, bool bid, ExitArgs memory a) private view returns (bool) {
+        uint8 flags = open.flags;
+        if (bid) {
+            if (open.rateBid != 0) return true;
+            if (flags & FLAG_RAISED_BID == 0 || flags & FLAG_EXACT_BID == 0) return false;
+            (uint256 p, uint256 x) = (open.pricedBid, open.forfeitedBid);
+            return RateCurve.rate(p > x ? p - x : 0, a.targetBid, a.thresholdBps, a.maxRatePips) != 0;
+        }
+        if (open.rateAsk != 0) return true;
+        if (flags & FLAG_RAISED_ASK == 0 || flags & FLAG_EXACT_ASK == 0) return false;
+        (uint256 pa, uint256 xa) = (open.pricedAsk, open.forfeitedAsk);
+        return RateCurve.rate(pa > xa ? pa - xa : 0, a.targetAsk, a.thresholdBps, a.maxRatePips) != 0;
     }
 
     /// @notice Takes an already-claimed forfeit from what the refund left of the principal: in its own currency first,

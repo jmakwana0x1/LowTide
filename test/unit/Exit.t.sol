@@ -59,6 +59,10 @@ contract ExitTest is Books {
     uint256 internal constant ASK_BAND_POSITIONS = 2;
     /// @notice An exact input larger than any book here, so a swap with a price limit always reaches it.
     int256 internal constant SWEEP_IN = 1e30;
+    /// @notice Salt of an aged direct position in the rate-in-force tests.
+    bytes32 internal constant AGED_SALT = bytes32(uint256(31));
+    /// @notice Salt of a young direct position in the rate-in-force tests.
+    bytes32 internal constant YOUNG_SALT = bytes32(uint256(32));
     /// @notice Most surcharged blocks a forfeit fuzz builds.
     uint256 internal constant MAX_BLOCKS = 6;
 
@@ -583,7 +587,108 @@ contract ExitTest is Books {
         assertGe(refunds, j, "the split lots refund at least J");
     }
 
+    /// @notice Property E-03 with SPEC 8.5: a shortfall is judged by the rate in force. A young lot keeps the ask's open
+    ///         rate at zero; once it exits young, the rate in force is positive, and an aged withdrawal after it in the
+    ///         same block is recorded as withdrawn in shortfall.
+    /// @dev Expected values are SPEC 4.4's contribution at the open price and SPEC 5.3's ramp over the stored open.
+    function test_E03_shortfallUsesRateInForce() public {
+        bytes32 agedSalt = bytes32(uint256(31));
+        bytes32 youngSalt = bytes32(uint256(32));
+        uint128 young = uint128(DEPTH_UNIT / 2);
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, int256(uint256(LOT)), agedSalt);
+        vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS + 1);
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, int256(uint256(young)), youngSalt);
+        vm.roll(vm.getBlockNumber() + 1);
+        _poke();
+        OpenState memory atOpen = hook.openOf(bookId);
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, -int256(uint256(young)), youngSalt);
+        OpenState memory raised = hook.openOf(bookId);
+        (, uint160 eAsk) = BandEdges._bandEdges(atOpen.sqrtPriceX96, DEFAULT_BAND_BPS);
+        uint256 expectedAsk = BandMeter.contributionAt(
+            LOT / 2,
+            TickMath.getSqrtPriceAtTick(LOWER),
+            TickMath.getSqrtPriceAtTick(BOOK_HALF_WIDTH),
+            atOpen.sqrtPriceX96,
+            eAsk
+        );
+
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, -int256(uint256(LOT / 2)), agedSalt);
+
+        DepthReceipt memory r = hook.receiptOf(
+            bookId, V4Position.calculatePositionKey(address(router), LOWER, BOOK_HALF_WIDTH, agedSalt)
+        );
+        assertEq(atOpen.rateAsk, 0, "premise: the young lot kept the ask's open rate at zero");
+        assertGt(
+            _specRate(raised.pricedAsk - raised.forfeitedAsk),
+            0,
+            "premise: its exit made the rate in force positive"
+        );
+        assertEq(r.withdrawnInShortfallAsk, expectedAsk, "the aged withdrawal is a shortfall withdrawal");
+    }
+
+    /// @notice Property E-03 with SPEC 9: liquidity added after a young exit made the ask's rate in force positive
+    ///         counts as added in shortfall, though the open's rate was zero.
+    /// @dev Expected values are SPEC 4.4's contribution at the open price.
+    function test_E03_addInShortfallUsesRateInForce() public {
+        uint128 young = uint128(DEPTH_UNIT / 2);
+        vm.roll(vm.getBlockNumber() + 1);
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, int256(uint256(young)), YOUNG_SALT);
+        vm.roll(vm.getBlockNumber() + 1);
+        _poke();
+        OpenState memory atOpen = hook.openOf(bookId);
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, -int256(uint256(young)), YOUNG_SALT);
+        uint256 expectedAsk = _askContribution(LOT, atOpen.sqrtPriceX96);
+
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, int256(uint256(LOT)), AGED_SALT);
+
+        DepthReceipt memory r = hook.receiptOf(bookId, _keyOf(AGED_SALT));
+        assertEq(atOpen.rateAsk, 0, "premise: the young lot kept the ask's open rate at zero");
+        assertEq(r.addedInShortfallAsk, expectedAsk, "the add after the exit is in shortfall");
+    }
+
+    /// @notice Property E-03 with SPEC 8.5: a removal that is part young and part aged judges its aged part against the
+    ///         rate its own young part raised, exactly as if the two were removed in separate calls.
+    /// @dev Expected values are SPEC 4.4's contribution at the open price.
+    function test_E03_mixedRemovalUsesOwnRaise() public {
+        uint128 young = uint128(DEPTH_UNIT / 2);
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, int256(uint256(LOT)), AGED_SALT);
+        vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS + 1);
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, int256(uint256(young)), AGED_SALT);
+        vm.roll(vm.getBlockNumber() + 1);
+        _poke();
+        OpenState memory atOpen = hook.openOf(bookId);
+        uint256 expectedAsk = _askContribution(LOT, atOpen.sqrtPriceX96);
+
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, -int256(uint256(young) + LOT), AGED_SALT);
+
+        DepthReceipt memory r = hook.receiptOf(bookId, _keyOf(AGED_SALT));
+        assertEq(atOpen.rateAsk, 0, "premise: the young part kept the ask's open rate at zero");
+        assertEq(r.withdrawnInShortfallAsk, expectedAsk, "the aged part is judged after its own young exit");
+    }
+
     // ------------------------------------------------------------------------------------------------ helpers
+
+    /// @notice The direct position's ask contribution on `[LOWER, BOOK_HALF_WIDTH)` at an open price (SPEC 4.4).
+    /// @param liquidity The liquidity.
+    /// @param sqrtPriceX96 The open price.
+    /// @return The contribution, in token1.
+    function _askContribution(uint128 liquidity, uint160 sqrtPriceX96) internal pure returns (uint256) {
+        (, uint160 eAsk) = BandEdges._bandEdges(sqrtPriceX96, DEFAULT_BAND_BPS);
+        return BandMeter.contributionAt(
+            liquidity,
+            TickMath.getSqrtPriceAtTick(LOWER),
+            TickMath.getSqrtPriceAtTick(BOOK_HALF_WIDTH),
+            sqrtPriceX96,
+            eAsk
+        );
+    }
+
+    /// @notice The v4 key of a direct-router position on `[LOWER, BOOK_HALF_WIDTH)`.
+    /// @param salt The position's salt.
+    /// @return The key.
+    function _keyOf(bytes32 salt) internal view returns (bytes32) {
+        return V4Position.calculatePositionKey(address(router), LOWER, BOOK_HALF_WIDTH, salt);
+    }
 
     /// @notice Adds or removes liquidity on the direct position `[LOWER, BOOK_HALF_WIDTH)`.
     /// @param delta The liquidity change.
