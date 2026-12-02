@@ -6,7 +6,7 @@ A Uniswap v4 hook for the UHI11 Hookathon. Theme: Active Management and Curated 
 
 LOWTIDE makes executable depth the unit of both price and pay. At the first hook call of each block it measures exactly how much input moves the price to 2% above and 2% below the block-open price. When one side's depth is short of a curator's target, swaps that consume that side pay a surcharge. Each block's surcharge goes to the liquidity present at that block's open, pro rata to its exact contribution to that depth. Liquidity that leaves young pays back the discount it created, and every position keeps a receipt that other contracts can read.
 
-**Status:** in development (phase P6 of 8, hardening). Gas, test counts, mutation score and coverage appear in this file only once `make report` generates them (P8). Until then this README describes the mechanism and how to check it. It makes no measured claims.
+**Status:** in development, phase P6 (hardening) of P0 to P8. Gas, test counts, mutation score and coverage appear in this file only once `make report` generates them (P8). Until then this README describes the mechanism and how to check it. It makes no measured claims.
 
 ## Contents
 
@@ -30,21 +30,21 @@ LOWTIDE makes executable depth the unit of both price and pay. At the first hook
 
 ```mermaid
 flowchart LR
-    A[First hook call of block b] --> B["_openBlock: close block b-1 into an entry"]
+    A[First hook call of block b] --> B["BlockOpen.open: close the last open block into an entry"]
     B --> C["_measureBand: exact depth D within 2% on each side"]
     C --> D["_rate: priced depth P = D + W against target T"]
     D --> E{Side short?}
     E -- no --> F[Swaps pay nothing extra]
     E -- yes --> G[Swaps on the short side pay the surcharge]
     G --> H["ERC-6909 claims held by the hook"]
-    H --> I["Entry for block b: surcharge S and depth D"]
-    I --> J["settle: each position earns c(x) times S / D"]
+    H --> I["Entry for block b: w = S / (D - X), floored"]
+    I --> J["settle: each position earns c times w"]
     J --> K["claim: owner takes tokens"]
     L[Young exit, younger than k blocks] --> M["_priceExit: forfeit earnings, refund the discount"]
     M --> H
 ```
 
-The diagram, in words: the first call of every block (a swap or a liquidity change) runs the open. The open closes the previous block into an entry, measures exact depth within the 2% band on both sides, and fixes each side's rate for the block. Priced depth is measured depth `D` plus withheld depth `W`, which decays. When a side is short of its target, swaps that consume it pay a surcharge. The hook holds the surcharge as ERC-6909 claims. When the block closes, its entry records the surcharge and the depth it was measured against. Each position then earns in proportion to the depth it contributed at that block's open, and its owner claims it. A position that leaves within `k` blocks gives up what it earned and refunds the discount its depth gave swappers. Both amounts return to the pot.
+The diagram, in words: the first call of every block (a swap or a liquidity change) runs the open. The open closes the last open block into an entry, measures exact depth within the 2% band on both sides, and sets each side's rate for the block. Priced depth is measured depth `D` plus withheld depth `W`, which decays. When a side is short of its target, swaps that consume it pay a surcharge. The hook holds the surcharge as ERC-6909 claims. When the block closes, its entry records the surcharge per unit of depth, `w = S / (D - X)`, where `X` is depth that exited young in that block. Each position then earns in proportion to the depth it contributed at that block's open, and its owner claims it. A position that leaves within `k` blocks gives up what it earned and refunds the discount its depth gave swappers. Both amounts return to the pot.
 
 ## How it works
 
@@ -52,11 +52,11 @@ Each part names the functions a reviewer can read and the SPEC section that defi
 
 ### 1. Measurement: `_openBlock` and `_measureBand`
 
-At the first hook call of each block, the open walks the pool's own tick bitmap from the open price to each band edge and sums the exact input v4 would charge to get there, rounding up per step as the PoolManager does. Measurement happens once per block, before any liquidity change or swap in that block can touch it, so depth added or removed inside the block never changes that block's rate (R-07). A walk that cannot finish, because it runs past the step budget or out of the book, prices its side at zero and emits an event. It never prices from a partial walk (M-08). Spec: [SPEC 3, 4](docs/SPEC.md).
+At the first hook call of each block, the open walks the pool's own tick bitmap from the open price to each band edge and sums the exact input v4 would charge to get there, rounding up per step as the PoolManager does. Measurement happens once per block, before any liquidity change or swap in that block can touch it, so depth added or removed inside the block never changes that block's measured depth (R-07). The rate is set at the open. Only a young exit earlier in the block can raise it for later swaps, to `rate(P - X)`, and it never falls within a block (R-03). A walk that cannot finish, because it runs past the step budget or out of the book, prices its side at zero and emits an event. It never prices from a partial walk (M-08). Spec: [SPEC 3, 4](docs/SPEC.md).
 
 ### 2. Pricing: withdrawals cannot switch it on
 
-The rate is a linear ramp on the shortfall of priced depth `P = D + W` below the curator's target, with a threshold and a cap (R-01, R-02). Withheld depth `W` is what aged liquidity took with it when it left. It decays with a half-life, so an aged withdrawal alone never switches the surcharge on (R-04). Since SPEC 1.1.22, every add consumes `W` by its own contribution. Removing depth and adding it back therefore counts it once, not twice (R-08). Spec: [SPEC 5](docs/SPEC.md).
+The rate is a linear ramp on the shortfall of priced depth `P = D + W` below the curator's target, with a threshold and a cap (R-01, R-02). Withheld depth `W` adds back what aged liquidity took with it when it left. At the price where it left, an aged withdrawal therefore leaves priced depth unchanged and does not switch the surcharge on (R-04). `W` then decays with a half-life, so depth that stays away is priced as a real departure once it has decayed (SPEC 14.1). Since SPEC 1.1.22, every add consumes `W` by its own contribution. Removing depth and adding it back therefore counts it once, not twice (R-08). Spec: [SPEC 5](docs/SPEC.md).
 
 ### 3. Collection: return deltas into ERC-6909
 
@@ -64,11 +64,11 @@ An exact-input swap on a short side pays a fee that is the rate applied to the n
 
 ### 4. Distribution: liquidity present at the open, pro rata to depth
 
-Each closed block with a surcharge becomes an entry `(S, D)`. A position earns `floor(c * w)` per entry, where `c` is its exact contribution to the band at that block's open, read from its liquidity segments. Liquidity that arrives after the open earns nothing from that block, so same-block JIT earns zero (D-03). Settlement is paged (`settle(poolId, positionKey, maxEntries)`), and paging never changes the result (D-06). Per currency the accounting identity `collected = claimed + owed + pending + open + dust` holds, with dust bounded (D-01), and the hook stays solvent (D-02). Spec: [SPEC 7](docs/SPEC.md).
+Each closed block with a surcharge becomes an entry that stores the per-unit rate `w = floor(S * 2^96 / (D - X))` for each side. A position earns `floor(c * w / 2^96)` per entry, where `c` is its exact contribution to the band at that block's open, read from its liquidity segments. Surcharge collected while a side's band was empty carries to the next exact open (SPEC 14.11). Liquidity that arrives after the open earns nothing from that block, so same-block JIT earns zero (D-03). Settlement is paged (`settle(poolId, positionKey, maxEntries)`), and paging never changes the result (D-06). Per currency the accounting identity `collected = claimed + owed + pending + open + dust` holds, with dust bounded (D-01), and the hook stays solvent (D-02). Spec: [SPEC 7](docs/SPEC.md).
 
 ### 5. Exit pricing: `_priceExit`
 
-Liquidity younger than `k` blocks is young. A removal draws on its own lots youngest first. The young part forfeits exactly what it earned (X-04) and refunds the discount it created on every block it was present for. That discount is priced counterfactually, against the depth the band would have had without it (X-01). Lots are tracked in a ghost book of young liquidity with its own pointer, so splitting a spoof into many small lots, or parking them just outside the band, never lowers what is paid back (X-06, X-07). Aged exits pay nothing (X-03). Spoofing never profits: what a spoofer saves on its own swaps never exceeds what its exit pays back (X-02). Spec: [SPEC 8](docs/SPEC.md).
+Liquidity younger than `k` blocks is young. A removal draws on its own lots youngest first. The young part forfeits exactly what it earned (X-04) and refunds the discount it created on every block it was present for. That discount is priced counterfactually, against the depth the band would have had without it (X-01). Lots are tracked in a ghost book of young liquidity with its own pointer, so splitting a spoof into many small lots, or parking them just outside the band, never lowers what is paid back while the expiry queue is current (X-06). A lagging queue or pointer overstates young depth, the safe direction (X-07). Aged exits pay nothing (X-03). Spoofing never profits: what a spoofer saves on its own swaps never exceeds what its exit pays back, up to one base unit of rounding per swap and per block (X-02). Spec: [SPEC 8](docs/SPEC.md).
 
 ### 6. Receipts and a consumer: `receiptOf` and `ReceiptGatedIncentives`
 
@@ -104,10 +104,15 @@ flowchart TB
     L1 --> I1
     L1 --> I2
     L4 --> I2
-    L2 --> I3
+    L1 --> I3
+    L4 --> I3
+    L5 --> I3
+    L5 --> I2
+    H1 --> I1
+    H2 --> L6
 ```
 
-The diagram, in words: `LowtideHook` is the only contract that holds state or funds. Whole operations live in linked libraries that run against the hook's storage through `delegatecall`, which keeps the hook under the EIP-170 size limit. Those libraries are the open, the band walk, the block close, exit pricing, settlement and the ghost-book maintenance. Small pure pieces are internal: the rate curve, withheld-depth decay and band edges. `ReceiptGatedIncentives` is a separate contract that only reads the hook through `IDepthReceipt`.
+The diagram, in words: `LowtideHook` is the only contract that holds state or funds. Whole operations live in linked libraries that run against the hook's storage through `delegatecall`, which keeps the hook under the EIP-170 size limit. Those libraries are the open, the band walk, the block close, exit pricing, settlement and the ghost-book maintenance. Small pure pieces are internal: the rate curve, withheld-depth decay and band edges. The hook computes fees with the rate curve, and settlement and adds use withheld depth and band edges. `GhostBook.expire` and `advancePointer` are permissionless keeper calls on the hook. `ReceiptGatedIncentives` is a separate contract that only reads the hook through `IDepthReceipt`.
 
 | What | File | SPEC |
 |---|---|---|
@@ -136,20 +141,21 @@ flowchart LR
     P --> H[Halmos symbolic]
     P --> CH[Chimera on Echidna and Medusa]
     P --> MU[Mutation]
-    U & I & X & H & CH & MU --> CI[CI: every job green per commit]
+    U & I & X & H --> CI[CI on every push]
+    CH & MU --> CD[CI on schedule and dispatch]
 ```
 
-The diagram, in words: the spec is the source of truth. Each rule becomes a numbered property, and each property is checked by one or more engines. CI runs them on every commit.
+The diagram, in words: the spec is the source of truth. Each rule becomes a numbered property, and each property is checked by one or more engines. Unit, fuzz, invariant, differential and symbolic engines run in CI on every push; the stateful fuzzers and mutation testing run on a schedule and on demand.
 
 ### Property families
 
 | Family | What it guards | Example properties |
 |---|---|---|
 | M: the meter | Measured depth equals what the PoolManager would actually charge, at zero tolerance | M-01 meter equals a real pool swap; M-04 contributions never exceed depth; M-08 decline, never guess |
-| R: pricing | The rate is a function of priced depth only and is fixed at the open | R-03 rate fixed per block; R-04 aged withdrawals never raise it; R-07 the open is the first call; R-08 re-adds never double count |
-| C: collection | Swappers pay exactly the fee, only on the short side | C-01 only the short side pays; C-02 exact amounts; C-05 the hook never blocks a swap the bare pool accepts |
+| R: pricing | The rate is a function of priced depth, set at the open | R-03 the rate a swap pays never falls within a block; R-04 aged withdrawals never raise it; R-07 the open is the first call; R-08 re-adds never double count |
+| C: collection | Swappers pay exactly the fee, only on the short side | C-01 only the short side pays; C-02 exact amounts; C-05 the hook never blocks a swap the bare pool accepts, except an exact-input swap stopped by its price limit on a short side (SPEC 14.10) |
 | D: distribution | Every token is accounted for and paid to the right position | D-01 conservation; D-02 solvency; D-03 JIT earns zero; D-05 earnings equal a brute-force oracle |
-| X: exit pricing | Young exits pay back the discount they created; spoofing never profits | X-02 spoofing never profits; X-03 aged exits are free; X-06 split spoofs pay jointly |
+| X: exit pricing | Young exits pay back the discount they created; spoofing never profits | X-02 spoofing never profits, within rounding; X-03 aged exits are free; X-06 split spoofs pay jointly |
 | E: receipts | Receipts only grow and a consumer can price against them | E-01 monotone; E-02 supplied depth equals the reference; E-04 incentives gated by the receipt |
 | S: safety | Permissions, identity, reentrancy, rounding direction | S-02 only `createPool` initializes; S-03 only the owner claims; S-04 every rounding site at its boundary |
 | G: budgets | Gas and mutation budgets are published and enforced | G-01 every gas path has a snapshot; G-02 mutation score target |
@@ -159,12 +165,12 @@ The diagram, in words: the spec is the source of truth. Each rule becomes a numb
 | Engine | What it does here | Command |
 |---|---|---|
 | Foundry unit and fuzz | Real PoolManager and PositionManager, named books, expected values from `reference/` or SPEC Appendix B | `forge test` |
-| Foundry invariants | One handler with honest LPs, JIT, spoofers (single and split), aged withdrawers, swappers and keepers, checked against a brute-force ledger oracle | `make invariant`, deep: `FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**'` |
+| Foundry invariants | Three handlers (meter, open, and the main one); the main handler runs honest LPs, JIT, spoofers (single and split), aged withdrawers, swappers and keepers, checked against a brute-force ledger oracle | `make invariant`, deep: `FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**'` |
 | Differential | The meter, contributions, ghost walk, refunds and ledger against independent Python references through `vm.ffi`; the references share no code with `src/` | `make diff` |
-| Halmos | Symbolic checks on the pure libraries (band edges, rate curve, decay, rounding) | `make halmos` |
+| Halmos | Symbolic checks on the pure libraries: band edges, contributions, the rate threshold and fee rounding. Decay (R-06) and rate monotonicity (R-02) exceeded the solver budget and are fuzzed over the whole domain until P6 lands them. | `make halmos` |
 | Chimera on Echidna and Medusa | The same C, D, X and E invariants under two more fuzzers (lands in P6) | `make echidna`, `make medusa` |
 | Mutation | Native forge mutation on `src/`, survivors triaged in `docs/MUTATION.md` (lands in P6) | `make mutate` |
-| Static analysis | Slither and Aderyn, pinned; every finding triaged in [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md) | `make static` |
+| Static analysis | Slither and Aderyn, pinned; findings triaged in [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md), which names the commit it was run on | `make static` |
 | Gas | Snapshots per path: first call of a block, later swaps, young removal at `k`, settlement, the pointer | `make gas`, `make gas-check` |
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs format, build and tests, gas snapshots, differential, symbolic, static analysis and deep invariants on every push. Echidna, Medusa and mutation run on `workflow_dispatch`. The harness is described in [docs/TESTING.md](docs/TESTING.md).
@@ -184,7 +190,8 @@ make diff                      # differential against the Python references
 make halmos                    # symbolic checks
 FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**'   # deep invariants
 make gas-check                 # no gas regressions against snapshots/
-python3 -I reference/test_spec_examples.py                        # SPEC Appendix B by hand
+python3 -I reference/spec_examples.py                             # SPEC Appendix B, printed
+python3 -I reference/test_spec_examples.py                        # unit tests of the reference formulas
 ```
 
 To find the test for any rule, take its property ID from [docs/PROPERTIES.md](docs/PROPERTIES.md) and search for it without the dash, for example `grep -rn "D01" test/`.
@@ -195,7 +202,7 @@ To find the test for any rule, take its property ID from [docs/PROPERTIES.md](do
 |---|---|---|
 | `beforeInitialize` | yes | Bind the pool to a registered config; reject direct initialization (S-02). |
 | `beforeAddLiquidity`, `beforeRemoveLiquidity` | yes | Run the open before liquidity moves, so the block's measurement never includes it (R-07). |
-| `afterAddLiquidity` | yes | Segments, lots, ghost book, receipts; consume withheld depth. |
+| `afterAddLiquidity` | yes | Segments, lots, receipts (SPEC 11); the add also joins the ghost book and consumes withheld depth (SPEC 5.1, 8.1). |
 | `afterRemoveLiquidity` | yes | Withheld depth, forfeits, refunds, receipts. |
 | `beforeSwap`, `afterSwap` | yes | Run the open; collect the surcharge. |
 | `beforeSwapReturnDelta`, `afterSwapReturnDelta` | yes | Exact-input and exact-output surcharge. |
@@ -207,13 +214,13 @@ Full table and reasons: [SPEC 11](docs/SPEC.md).
 ## Security and known limitations
 
 - **Threat model.** [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) lists each attack considered. Examples: same-block and cross-block depth spoofs, manufactured scarcity, withheld-depth churn, JIT capture, forfeit evasion, rounding drains, tick flooding, callback spoofing, identity through `hookData`, and split or moved-in spoofs. Each one names the mitigation, the properties that test it, and what risk remains.
-- **Static analysis.** Every Slither result is triaged in [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md). CI fails on any new medium finding.
-- **Known limitations.** Each is stated in [SPEC 14](docs/SPEC.md), including the following.
-  - The young pointer can lag after a very large price move. When it lags, young depth is overstated, the safe direction.
+- **Static analysis.** Slither results are triaged in [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md), as of the commit it names. CI fails on any medium finding not listed there.
+- **Known limitations.** Each is stated in [SPEC 14](docs/SPEC.md), unless another section is named. They include the following.
+  - The young pointer can lag after a very large price move or a dense tick flood (SPEC 8.3). When it lags, young depth is overstated, the safe direction.
   - A position NFT sold while young carries its seller's claimed earnings.
   - `ReceiptGatedIncentives` has no sponsor withdrawal.
   - A dust swap on a short side creates an entry, which sets the pace at which an incentive budget is spent.
-- **Rounding.** Every rounding site follows one table ([SPEC 13](docs/SPEC.md)) and carries a comment naming its direction and row. Each direction is chosen so that a position is never over-credited and the liquidity being paid never receives less.
+- **Rounding.** Every rounding site follows one table ([SPEC 13](docs/SPEC.md)) and carries a comment naming its direction and row. Each direction is chosen so that no position is ever over-credited and the hook stays solvent (D-01, D-02). Where a site favors takers or removers, SPEC 13 bounds the effect below one pip or one base unit.
 
 ## Gas, test counts and the Claims Ledger
 
@@ -247,4 +254,4 @@ Unichain Sepolia deployment and demo transactions land in P7.
 
 ## How this was built
 
-Built by Jay Makwana with AI coding agents working from the written spec, the property catalogue and the phase plan. Every spec change landed as its own `spec:` commit before any code, and every phase closed on a gate that CI enforces. Agent instructions are in [AGENTS.md](AGENTS.md).
+Built by Jay Makwana with AI coding agents working from the written spec, the property catalogue and the phase plan. Every spec change landed as its own `spec:` commit before any code, and every phase closed on a gate run locally and in CI. Agent instructions are in [AGENTS.md](AGENTS.md).
