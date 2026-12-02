@@ -49,13 +49,13 @@ invariant: ## Foundry handler invariants only
 diff: ## Differential tests against reference/ (ffi profile)
 	FOUNDRY_PROFILE=diff forge test --match-path 'test/diff/**' -vv
 
-halmos: ## Symbolic checks on pure libraries (CI runs this until P6)
+halmos: ## Symbolic checks on pure libraries; per-check budgets in /// @custom:halmos
 	halmos --match-contract Symbolic --function check_ --loop 4 --solver-timeout-assertion 60000
 
-halmos-ledger: ## Symbolic invariants on the ledger model (lands in P6)
+halmos-ledger: ## Symbolic invariants on the ledger model (D-01)
 	halmos --match-contract LedgerModel --function invariant_ --invariant-depth 2
 
-halmos-all: halmos halmos-ledger ## Every symbolic check (CI switches to this in P6)
+halmos-all: halmos halmos-ledger ## Every symbolic check; CI runs this
 
 echidna: ## Chimera properties on Echidna
 	echidna . --contract CryticTester --config echidna.yaml
