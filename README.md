@@ -1,7 +1,5 @@
 # LOWTIDE
 
-[![Theme: Active Management and Curated Liquidity](https://img.shields.io/badge/UHI11%20theme-Active%20Management%20and%20Curated%20Liquidity-2f81f7)](#lowtide)
-
 ### The pool that pays you to stay at low tide.
 
 A Uniswap v4 hook that prices thin books. Built for the UHI11 Hookathon, theme: Active Management and Curated Liquidity.
