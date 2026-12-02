@@ -55,7 +55,7 @@ Per pool, keyed by `PoolId`:
 |---|---|---|---|
 | `config` | `PoolConfig` (3 slots) | `createPool` | every open |
 | `open` | `OpenState` (6 slots; `flags` gains `FLAG_RAISED_*` and `X` grows when a young exit raises the block's rate, SPEC 5.3) | open, swaps, young exits | swaps, LP callbacks |
-| `withheld` | `{uint128 bid, uint128 ask, uint64 lastBlock}` | aged removals only (SPEC 5.2: the open never writes it back) | open |
+| `withheld` | `{uint128 bid, uint128 ask, uint64 lastBlock}` | aged removals and young exits add to it, adds consume it (SPEC 5.1, 5.2: the open never writes it back) | open |
 | `ring[256]` | `BlockRecord` (5 slots: `uint48` block, safe for about 8.9 million years of 1-second blocks, `uint160` `p_b`, `uint40` entry index and `uint8` flags; then `P`, `V`, `Yhat` and `F` as `uint128` pairs per side) | open and swaps while young lots exist | exit pricing |
 | `ghost.youngNet[tick]` | `int128` ghost book of unexpired lots (SPEC 8.1) | adds, removals, expiries | open (pointer move and ghost walk) |
 | `ghost` header | one slot: `int24 pointerTick` (the tick the pointer reached), `uint40 head`, `uint40 tail`, `uint128 active` (unexpired liquidity active at `pointerTick`) | open, adds, removals, expiries, `advancePointer` | open |
@@ -72,7 +72,7 @@ Per position, keyed by the v4 position key `keccak256(sender, tickLower, tickUpp
 | `cursor` | `uint64` next entry index | settlement | settlement |
 | `owed` | `uint128 owed0, uint128 owed1` | settlement, forfeits, claims | claims |
 | `segments[]` | `Segment` (1 slot each) | every change | settlement, forfeits |
-| `lots` | `LotBook{Lot[] lots, firstLive}` (1 slot per lot plus 1; lots below `firstLive` are expired) | adds, removals, expiries | removals, expiries |
+| `lots` | `LotBook{Lot[] lots, firstLive}` (2 slots per lot, the second holding the withheld depth its adds consumed, plus 1; lots below `firstLive` are expired) | adds, removals, expiries | removals, expiries |
 | `receipt` | `Receipt` (7 slots) | callbacks, settlement | views, consumers |
 
 ## 4. Call flows

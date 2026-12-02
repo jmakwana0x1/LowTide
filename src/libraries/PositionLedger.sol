@@ -14,11 +14,13 @@ import {
     Owed,
     RATE_SCALE,
     Receipt,
-    Segment
+    Segment,
+    WithheldState
 } from "../types/LowtideTypes.sol";
 import {BandEdges} from "./BandEdges.sol";
 import {BandMeter} from "./BandMeter.sol";
 import {GhostBook} from "./GhostBook.sol";
+import {Withheld} from "./Withheld.sol";
 
 /// @title PositionLedger
 /// @notice A position's earnings from the pool's entries, resolved against its liquidity segments, its lots and its
@@ -36,6 +38,7 @@ library PositionLedger {
     /// @param tickUpper The position's upper tick.
     /// @param sqrtPriceX96 The block's open price, as sqrtPriceX96.
     /// @param bandBps The pool's band half-width, in basis points.
+    /// @param halfLife The pool's withheld half-life `H`, in blocks.
     struct AddArgs {
         bytes32 ledgerId;
         uint128 added;
@@ -45,6 +48,7 @@ library PositionLedger {
         int24 tickUpper;
         uint160 sqrtPriceX96;
         uint16 bandBps;
+        uint32 halfLife;
     }
 
     /// @notice What one settlement pass did.
@@ -162,14 +166,22 @@ library PositionLedger {
     /// @dev SPEC 8.1 and 9. Adds to one position in one block merge into one lot, which keeps a stable index; a new
     ///      lot enters the pool's FIFO expiry queue once. Every add joins the ghost book at the position's range. While a
     ///      side's rate is positive the added liquidity's contribution at the open price counts toward
-    ///      `addedInShortfall` on that side.
+    ///      `addedInShortfall` on that side. The add consumes the pool's withheld depth by its contribution on both sides,
+    ///      floored at zero (SPEC 5.1, R-08), so depth that left aged and comes back is counted once, in `D`; the lot
+    ///      keeps what it consumed so that a young exit gives it back (R-05).
     /// @param book The position's lots.
     /// @param r The position's receipt.
     /// @param ghost The pool's ghost book.
+    /// @param withheld The pool's withheld depth.
     /// @param a The add.
-    function recordAdd(LotBook storage book, Receipt storage r, GhostState storage ghost, AddArgs memory a)
-        external
-    {
+    // slither-disable-next-line incorrect-equality
+    function recordAdd(
+        LotBook storage book,
+        Receipt storage r,
+        GhostState storage ghost,
+        WithheldState storage withheld,
+        AddArgs memory a
+    ) external {
         Lot[] storage lots = book.lots;
         uint256 n = lots.length;
         // block.number < 2^48 on every chain this hook targets, so it fits uint48 and uint64.
@@ -178,7 +190,7 @@ library PositionLedger {
         if (n != 0 && lots[n - 1].addBlock == blockNumber) {
             lots[n - 1].liquidity += a.added;
         } else {
-            lots.push(Lot({addBlock: blockNumber, liquidity: a.added}));
+            lots.push(Lot({addBlock: blockNumber, liquidity: a.added, consumedBid: 0, consumedAsk: 0}));
             // One lot per block with an add, far below 2^32 for any position.
             // forge-lint: disable-next-line(unsafe-typecast)
             uint32 index = uint32(n);
@@ -196,19 +208,28 @@ library PositionLedger {
         GhostBook.add(ghost, a.tickLower, a.tickUpper, a.added);
         if (r.firstBlock == 0) r.firstBlock = blockNumber;
         r.lastChangeBlock = blockNumber;
-        if (a.rateBid == 0 && a.rateAsk == 0) return;
+        // Stored W0 of zero decays to zero, so an add with no withheld depth has nothing to consume (SPEC 5.1).
+        bool withholding = withheld.bid != 0 || withheld.ask != 0;
+        if (!withholding && a.rateBid == 0 && a.rateAsk == 0) return;
         (uint160 eBid, uint160 eAsk) = BandEdges._bandEdges(a.sqrtPriceX96, a.bandBps);
         uint160 sl = TickMath.getSqrtPriceAtTick(a.tickLower);
         uint160 su = TickMath.getSqrtPriceAtTick(a.tickUpper);
-        // Each contribution rounds down once (SPEC 13, "Contribution"), so the receipt never overstates what was added.
-        if (a.rateBid != 0) {
-            uint256 c = BandMeter.contributionAt(a.added, sl, su, a.sqrtPriceX96, eBid);
-            r.addedInShortfallBid = _saturatingAdd(r.addedInShortfallBid, c);
+        // Each contribution rounds down once (SPEC 13, "Contribution"), so the receipt never overstates what was added
+        // and an add never consumes more W than the depth it brings.
+        uint256 cBid = BandMeter.contributionAt(a.added, sl, su, a.sqrtPriceX96, eBid);
+        uint256 cAsk = BandMeter.contributionAt(a.added, sl, su, a.sqrtPriceX96, eAsk);
+        if (withholding) {
+            (uint256 uBid, uint256 uAsk) = Withheld.consume(withheld, block.number, a.halfLife, cBid, cAsk);
+            // The lot keeps what it consumed, so a young exit gives it back (SPEC 5.1, R-05). Each u is at most the W
+            // it lowered, and the adds merged into one lot lower W in turn, so their sum stays below 2^128.
+            Lot storage lot = lots[lots.length - 1];
+            // forge-lint: disable-next-line(unsafe-typecast)
+            if (uBid != 0) lot.consumedBid += uint128(uBid);
+            // forge-lint: disable-next-line(unsafe-typecast)
+            if (uAsk != 0) lot.consumedAsk += uint128(uAsk);
         }
-        if (a.rateAsk != 0) {
-            uint256 c = BandMeter.contributionAt(a.added, sl, su, a.sqrtPriceX96, eAsk);
-            r.addedInShortfallAsk = _saturatingAdd(r.addedInShortfallAsk, c);
-        }
+        if (a.rateBid != 0) r.addedInShortfallBid = _saturatingAdd(r.addedInShortfallBid, cBid);
+        if (a.rateAsk != 0) r.addedInShortfallAsk = _saturatingAdd(r.addedInShortfallAsk, cAsk);
     }
 
     /// @notice Records a position's liquidity after a change as a segment (SPEC 7.2).
@@ -216,6 +237,7 @@ library PositionLedger {
     ///      nothing. Never settles, so liquidity changes never wait for settlement (D-07).
     /// @param segments The position's segments.
     /// @param liquidity The position's liquidity after the change, read from the PoolManager.
+    // slither-disable-next-line incorrect-equality
     function recordSegment(Segment[] storage segments, uint128 liquidity) external {
         uint256 n = segments.length;
         if (n != 0) {
@@ -272,7 +294,7 @@ library PositionLedger {
             uint128 liquidity = segments[seg].liquidity;
             if (liquidity == 0) continue;
             (uint160 eBid, uint160 eAsk) = BandEdges._bandEdges(e.sqrtPriceX96, bandBps);
-            bool present;
+            bool present = false;
             if (e.wBid != 0) {
                 uint256 c = BandMeter.contributionAt(liquidity, sqrtLower, sqrtUpper, e.sqrtPriceX96, eBid);
                 page.earned0 += earning(c, e.wBid);

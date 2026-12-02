@@ -111,19 +111,23 @@ library GhostBook {
     }
 
     /// @notice Moves the young pointer toward a tick, applying the `youngNet` of every tick crossed, across at most
-    ///         `maxWords` bitmap words.
+    ///         `maxWords` bitmap words and `maxCrossings` initialized ticks.
     /// @dev SPEC 8.3 "Young depth". Moving up from `t0` toward `t1` crosses each initialized tick `t` with
     ///      `t0 < t <= t1`, adding `youngNet[t]`; moving down crosses `t1 < t <= t0`, subtracting it: v4's own convention.
-    ///      Each bitmap read covers one word, so the loop is bounded by `maxWords`; when it stops short, the pointer keeps
-    ///      the tick it reached, with `active` exact there, and the caller treats the pointer as lagging. While the young
-    ///      book is empty (the queue is current), young liquidity is zero everywhere, so the pointer moves to `tick` with
-    ///      `active = 0` at no cost and with no crossings.
+    ///      Each bitmap call either finds an initialized tick, which spends one crossing, or reaches its word's end,
+    ///      which spends one word, so several initialized ticks in one word cost one word and the loop runs at most
+    ///      `maxWords + maxCrossings + 1` times. A step that reaches `tick` spends nothing, so the pointer lags only
+    ///      when the move needs more than `maxWords` words or more than `maxCrossings` crossings. When it stops short, the pointer keeps the tick it reached, with `active`
+    ///      exact there, and the caller treats the pointer as lagging. While the young book is empty (the queue is
+    ///      current), young liquidity is zero everywhere, so the pointer moves to `tick` with `active = 0` at no cost
+    ///      and with no crossings.
     /// @param g The pool's ghost book.
     /// @param manager The v4 PoolManager, for the pool's bitmap.
     /// @param poolId The pool.
     /// @param tickSpacing The pool's tick spacing.
     /// @param tick The tick to move toward: the open's `slot0` tick.
-    /// @param maxWords Most bitmap words to read.
+    /// @param maxWords Most bitmap words to move past.
+    /// @param maxCrossings Most initialized ticks to cross.
     /// @return reached Whether the pointer is now at `tick`.
     function movePointer(
         Ghost storage g,
@@ -131,7 +135,8 @@ library GhostBook {
         PoolId poolId,
         int24 tickSpacing,
         int24 tick,
-        uint256 maxWords
+        uint256 maxWords,
+        uint256 maxCrossings
     ) internal returns (bool reached) {
         if (g.head == g.tail) {
             if (g.pointerTick != tick) g.pointerTick = tick;
@@ -142,35 +147,27 @@ library GhostBook {
         if (cur == tick) return true;
         uint128 active = g.active;
         uint256 words = 0;
+        uint256 crossings = 0;
         reached = true;
-        if (tick > cur) {
-            // Bounded by maxWords bitmap reads.
-            while (true) {
-                if (words == maxWords) {
-                    reached = false;
-                    break;
-                }
-                (int24 next, bool initialized) =
-                    BandMeter._nextInitializedTickWithinOneWord(manager, poolId, cur, tickSpacing, false);
-                ++words;
-                if (next > tick) break;
-                if (initialized) active = _applyNet(active, g.youngNet[next]);
-                cur = next;
+        bool up = tick > cur;
+        // Bounded by maxWords + maxCrossings + 1 bitmap calls: each call either reaches `tick` and stops, or spends one
+        // word or one crossing. The budget is checked only when the step would spend it, so a move that needs exactly
+        // `maxCrossings` crossings or `maxWords` words still reaches `tick` (SPEC 8.3).
+        while (true) {
+            (int24 next, bool initialized) =
+                BandMeter._nextInitializedTickWithinOneWord(manager, poolId, cur, tickSpacing, !up);
+            if (up ? next > tick : next <= tick) break;
+            if (initialized ? crossings == maxCrossings : words == maxWords) {
+                reached = false;
+                break;
             }
-        } else {
-            // Bounded by maxWords bitmap reads.
-            while (true) {
-                if (words == maxWords) {
-                    reached = false;
-                    break;
-                }
-                (int24 next, bool initialized) =
-                    BandMeter._nextInitializedTickWithinOneWord(manager, poolId, cur, tickSpacing, true);
+            if (initialized) {
+                active = _applyNet(active, up ? g.youngNet[next] : -g.youngNet[next]);
+                ++crossings;
+            } else {
                 ++words;
-                if (next <= tick) break;
-                if (initialized) active = _applyNet(active, -g.youngNet[next]);
-                cur = next - 1;
             }
+            cur = up ? next : next - 1;
         }
         (g.pointerTick, g.active) = (reached ? tick : cur, active);
     }
@@ -178,13 +175,15 @@ library GhostBook {
     /// @notice Continues a lagging pointer's move toward the pool's current `slot0` tick, across at most `words`
     ///         bitmap words.
     /// @dev SPEC 8.3, permissionless. The pointer's `active` is exact at whatever tick it holds, so moving it toward the
-    ///      current tick between opens is consistent; the next open moves it the rest of the way to its own tick.
+    ///      current tick between opens is consistent; the next open moves it the rest of the way to its own tick. The
+    ///      caller pays its own gas, so crossings are not budgeted: a word holds at most 256 ticks, which bounds them.
     /// @param g The pool's ghost book.
     /// @param manager The v4 PoolManager.
     /// @param poolId The pool.
     /// @param tickSpacing The pool's tick spacing.
     /// @param words Most bitmap words to read.
     /// @return reached Whether the pointer reached the current tick.
+    // slither-disable-next-line unused-return
     function advancePointer(
         Ghost storage g,
         IPoolManager manager,
@@ -193,7 +192,7 @@ library GhostBook {
         uint256 words
     ) external returns (bool reached) {
         (, int24 tick,,) = StateLibrary.getSlot0(manager, poolId);
-        reached = movePointer(g, manager, poolId, tickSpacing, tick, words);
+        reached = movePointer(g, manager, poolId, tickSpacing, tick, words, type(uint256).max);
     }
 
     /// @notice The ghost book's depth from the open price to a band edge: `Yhat_s`.

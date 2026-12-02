@@ -128,6 +128,8 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 
 ## P5: Exit pricing and receipts (Tue 1 Dec, morning)
 
+**Status:** done (cd59292)
+
 **Hand-off from the P4 session.** Read before planning.
 - Spec questions to settle in plan mode, before any code:
   - **Forfeit against claimed earnings.** SPEC 8.2 subtracts a young amount's settled earnings from `owed`, but since P4 an owner can `claim` inside `k` blocks, so `owed` may already be zero. Decide whether the forfeit is capped at `owed` (the rest stays paid), whether `claim` withholds young lots' earnings until they age, or whether the refund delta takes the shortfall.
@@ -172,6 +174,8 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 
 ## P6: Hardening (Tue 1 Dec, afternoon; parallel with P7)
 
+**Plan.** Four green steps: 6a static triage and the whole-codebase security review (SPEC 1.1.22 fixes three mediums: adds consume `W`, R-08; the pointer counts words and crossings, X-07; receipts count young exits, E-04); 6b Chimera on Echidna and Medusa; 6c Halmos; 6d mutation and the safe gas items.
+**Non-goals, recorded.** Packing `OpenState` into 4 slots with `uint16` rates, and the ring-active bit in `OpenState.flags`: both change the `openOf` ABI or what `flags` means, which is not worth a spec change this late. M-01's `K` engine (`test/fork/MainnetBooks.t.sol`) is dropped and stays open: it needs an RPC secret in CI; the U, F and X engines carry M-01.
 **Goal.** The same properties hold under every engine, the tests kill mutants, and a reviewer finds nothing new.
 **Deliverables.**
 - `test/recon/`: Chimera `Setup`, `BeforeAfter`, `Properties`, `TargetFunctions`, `CryticTester`, `CryticToFoundry`, reusing the Foundry handler logic; `echidna.yaml`; `medusa.json` from `medusa init`.

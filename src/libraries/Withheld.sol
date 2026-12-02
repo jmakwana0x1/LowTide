@@ -8,7 +8,8 @@ import {WithheldState} from "../types/LowtideTypes.sol";
 /// @title Withheld
 /// @notice Withheld depth: the band contribution of aged liquidity withdrawn recently, decaying with half-life
 ///         `H` (SPEC 5.1, 5.2).
-/// @dev Stored as `(W0, b0)` and written only at aged removals; opens read the decayed value and never write it
+/// @dev Stored as `(W0, b0)` and written only by liquidity changes: aged removals add to it, adds consume it (R-08);
+///      opens read the decayed value and never write it
 ///      back, so rounding never compounds (SPEC 5.2).
 library Withheld {
     /// @notice 1.0 in 18-decimal fixed point.
@@ -65,7 +66,7 @@ library Withheld {
     /// @notice Adds an aged removal's band contribution to withheld depth and rebases it at `blockNumber`.
     /// @dev SPEC 5.1 and 5.2: `W0 = W(b) + c`, `b0 = b`. Because decay is multiplicative, rebasing never changes
     ///      how earlier withdrawals decay (R-06). Saturates at `2^128 - 1`, so an aged removal can never revert
-    ///      here. Phase 5 wires it into aged removals.
+    ///      here.
     /// @param state The stored `(W0, b0)` pair, updated in place.
     /// @param blockNumber The removal's block, in blocks.
     /// @param halfLife Half-life `H`, in blocks.
@@ -81,6 +82,37 @@ library Withheld {
         (uint256 wBid, uint256 wAsk) = valueAt(state, blockNumber, halfLife);
         state.bid = _saturate(wBid, cBid);
         state.ask = _saturate(wAsk, cAsk);
+        // blockNumber is block.number, below 2^48 on every chain this hook targets, so it fits uint64.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        state.lastBlock = uint64(blockNumber);
+    }
+
+    /// @notice Consumes withheld depth by an add's band contribution and rebases it at `blockNumber`.
+    /// @dev SPEC 5.1 and 5.2: `W0 = max(W(b) - c, 0)`, `b0 = b`, per side. Depth that comes back is counted once, in
+    ///      `D`, so it leaves `W` (R-08). `W` falls by at most `c` while the next open's `D` rises by at least `c`, so an
+    ///      add never lowers priced depth `P = D + W`. The subtraction is exact; `c` rounds down (SPEC 13,
+    ///      "Contribution"), so an add never consumes more than the depth it brings.
+    /// @param state The stored `(W0, b0)` pair, updated in place.
+    /// @param blockNumber The add's block, in blocks.
+    /// @param halfLife Half-life `H`, in blocks.
+    /// @param cBid The added liquidity's bid contribution at the open price, in token0.
+    /// @param cAsk The added liquidity's ask contribution at the open price, in token1.
+    /// @return uBid Bid withheld depth consumed, `min(W_bid(b), cBid)`, in token0; at most `2^128 - 1`.
+    /// @return uAsk Ask withheld depth consumed, `min(W_ask(b), cAsk)`, in token1; at most `2^128 - 1`.
+    function consume(
+        WithheldState storage state,
+        uint256 blockNumber,
+        uint256 halfLife,
+        uint256 cBid,
+        uint256 cAsk
+    ) internal returns (uint256 uBid, uint256 uAsk) {
+        (uint256 wBid, uint256 wAsk) = valueAt(state, blockNumber, halfLife);
+        (uBid, uAsk) = (wBid < cBid ? wBid : cBid, wAsk < cAsk ? wAsk : cAsk);
+        // Each difference is at most a decayed W, itself at most 2^128 - 1, so the casts are safe.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        state.bid = uint128(wBid > cBid ? wBid - cBid : 0);
+        // forge-lint: disable-next-line(unsafe-typecast)
+        state.ask = uint128(wAsk > cAsk ? wAsk - cAsk : 0);
         // blockNumber is block.number, below 2^48 on every chain this hook targets, so it fits uint64.
         // forge-lint: disable-next-line(unsafe-typecast)
         state.lastBlock = uint64(blockNumber);

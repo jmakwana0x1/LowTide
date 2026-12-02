@@ -11,8 +11,8 @@ import {Receipt} from "../types/LowtideTypes.sol";
 
 /// @title ReceiptGatedIncentives
 /// @notice Pays a position's owner for the depth it supplied to one LOWTIDE pool over a window, from a sponsor's budget,
-///         and pays nothing for a window in which the position refunded, forfeited, or withdrew during a shortfall
-///         (SPEC 10, property E-04).
+///         and pays nothing for a window in which the position refunded, forfeited, withdrew during a shortfall, or
+///         exited young (SPEC 10, property E-04).
 /// @dev Touches LOWTIDE only through `IDepthReceipt`: it settles a position (permissionless), then reads its receipt,
 ///      owner and age. Every receipt field only grows (E-01), so the deltas between two settled snapshots are exactly
 ///      what happened in the window. A claim is refused while the position holds young liquidity, so depth that could
@@ -67,7 +67,7 @@ contract ReceiptGatedIncentives {
     /// @param positionKey The v4 position key.
     /// @param owner The position's owner, who was paid.
     /// @param amount The amount paid, in budget-token units; zero when voided or the budget is spent.
-    /// @param voided True when the window showed a refund, a forfeit or a shortfall withdrawal.
+    /// @param voided True when the window showed a refund, a forfeit, a shortfall withdrawal or a young exit.
     event IncentivePaid(bytes32 indexed positionKey, address indexed owner, uint256 amount, bool voided);
 
     /// @notice The caller is not the position's owner, as `IDepthReceipt.ownerOf` reports it.
@@ -141,7 +141,8 @@ contract ReceiptGatedIncentives {
     /// @dev SPEC 10: settles the position itself, refuses while it holds young liquidity, and pays
     ///      `floor(ratePerBidDepth * dSuppliedBid / 1e18) + floor(ratePerAskDepth * dSuppliedAsk / 1e18)`, each side
     ///      rounding down (SPEC 13, "Incentive payout") and saturating at the budget, the sum capped by it; zero when the
-    ///      window shows any refund, any forfeit or any shortfall withdrawal. State is written before the transfer.
+    ///      window shows any refund, any forfeit, any shortfall withdrawal or any young exit. State is written before the
+    ///      transfer.
     /// @param positionKey The v4 position key.
     /// @param maxEntries Most entries to settle, in entries.
     /// @return amount The amount paid, in budget-token units.
@@ -184,6 +185,7 @@ contract ReceiptGatedIncentives {
     /// @param positionKey The v4 position key.
     /// @param maxEntries Most entries to settle, in entries.
     /// @return r The receipt.
+    // slither-disable-next-line unused-return
     function _settledReceiptOf(bytes32 positionKey, uint256 maxEntries) internal returns (Receipt memory r) {
         if (receipts.ownerOf(poolId, positionKey) != msg.sender) revert NotPositionOwner();
         // External call: the hook's permissionless settle, which credits the position and calls back nothing here.
@@ -192,14 +194,15 @@ contract ReceiptGatedIncentives {
         r = receipts.receiptOf(poolId, positionKey);
     }
 
-    /// @notice Whether a window disqualifies its incentive: any refund, forfeit or shortfall withdrawal in it.
+    /// @notice Whether a window disqualifies its incentive: any refund, forfeit, shortfall withdrawal or young exit in it.
+    /// @dev A young exit voids the window even when its forfeit and refund floor to zero (SPEC 10).
     /// @param s The snapshot at the window's start.
     /// @param r The receipt at its end.
     /// @return True when the window pays nothing.
     function _voided(Receipt memory s, Receipt memory r) internal pure returns (bool) {
         return r.refunded0 != s.refunded0 || r.refunded1 != s.refunded1 || r.forfeited0 != s.forfeited0
             || r.forfeited1 != s.forfeited1 || r.withdrawnInShortfallBid != s.withdrawnInShortfallBid
-            || r.withdrawnInShortfallAsk != s.withdrawnInShortfallAsk;
+            || r.withdrawnInShortfallAsk != s.withdrawnInShortfallAsk || r.youngExits != s.youngExits;
     }
 
     /// @notice One side's incentive: `floor(rate * depth / RATE_UNIT)`, saturating at `cap`.

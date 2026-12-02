@@ -98,8 +98,8 @@ import {
 /// @dev The SPEC 11 permission table, pool binding through `createPool` (SPEC 2.3), and the open (SPEC 3): the
 ///      first `before*` callback of each block measures the band once and prices both sides for the block
 ///      (SPEC 4, 5). Swaps on a short side pay the surcharge through return deltas into ERC-6909 claims (SPEC 6);
-///      each closed block becomes an entry that positions present at its open settle and claim (SPEC 7). Exit pricing
-///      and receipts arrive in Phase 5 behind the same entrypoints.
+///      each closed block becomes an entry that positions present at its open settle and claim (SPEC 7). Young exits
+///      pay back what they earned and the discount they created (SPEC 8), and every position keeps a receipt (SPEC 9).
 contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILowtide, IDepthReceipt {
     using StateLibrary for IPoolManager;
     using TransientStateLibrary for IPoolManager;
@@ -132,7 +132,8 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     mapping(PoolId poolId => OpenState state) internal _opens;
 
     /// @notice Withheld depth of each pool, stored as `(W0, b0)` (SPEC 5.2).
-    /// @dev Written only by aged removals (Phase 5). The open reads its decayed value and never writes it back.
+    /// @dev Written only by liquidity changes: aged removals add to it, adds consume it (SPEC 5.1, R-08). The open
+    ///      reads its decayed value and never writes it back.
     mapping(PoolId poolId => WithheldState w) internal _withheld;
 
     /// @notice Ring of block records of each pool, at slot `block % RING_SIZE` (SPEC 3 step 6).
@@ -197,6 +198,7 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     /// @dev SPEC 7.4. Checks the owner first (S-03), settles, zeroes `owed`, then pays inside a PoolManager unlock:
     ///      `unlockCallback` burns the hook's ERC-6909 claims and takes the tokens to `to`, so the hook ends with no
     ///      open delta. `nonReentrant` (S-05) covers the whole call, including the payout transfers.
+    // slither-disable-next-line unused-return
     function claim(PoolId poolId, bytes32 positionKey, address to, uint256 maxEntries)
         external
         nonReentrant
@@ -363,6 +365,7 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     ///      the tick spacing is one v4 accepts, and a full walk fits in `MAX_WALK_STEPS`. The config is stored
     ///      before `initialize`, so `_beforeInitialize` finds it; a revert inside `initialize` (for example an
     ///      already initialized key) unwinds the store, so a pool's config is written exactly once.
+    // slither-disable-next-line unused-return
     function createPool(PoolKey calldata key, uint160 sqrtPriceX96, PoolConfig calldata cfg) external {
         if (address(key.hooks) != address(this)) revert NotRegistered();
         if (LPFeeLibrary.isDynamicFee(key.fee)) revert DynamicFeeRejected();
@@ -476,7 +479,8 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     ///         `minStayBlocks` from now. No delta, ever (SPEC 11).
     /// @dev SPEC 7.2, 3 step 4 and 8.1: an add only appends a segment and never waits for settlement (D-07); while
     ///      `block.number < _youngUntil` the open walks `FULL` and writes a ring record. The PoolManager calls this
-    ///      only for `liquidityDelta > 0`. Phase 5 adds lots and receipts here (SPEC 8.1, 9).
+    ///      only for `liquidityDelta > 0`. The add joins the position's lots, the ghost book and its receipt, and
+    ///      consumes withheld depth (SPEC 5.1, 8.1, 9).
     /// @param sender The modifyLiquidity `sender`: the PositionManager or a direct caller.
     /// @param key The pool key.
     /// @param params The add.
@@ -514,14 +518,15 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
         return this.beforeRemoveLiquidity.selector;
     }
 
-    /// @notice Records the position's new liquidity as a segment after a removal; returns a zero delta until Phase 5.
-    /// @dev SPEC 7.2: a removal only appends a segment and never waits for settlement (D-07). Phase 5 prices young
-    ///      exits and takes refunds through the returned delta (SPEC 8).
+    /// @notice Prices a removal and records the position's new liquidity as a segment.
+    /// @dev SPEC 7.2 and 8: young parts forfeit and refund through the returned delta, aged parts credit `W`; a removal
+    ///      never waits for settlement (D-07).
     /// @param sender The modifyLiquidity `sender`: the PositionManager or a direct caller.
     /// @param key The pool key.
     /// @param params The removal.
     /// @return The `afterRemoveLiquidity` selector.
-    /// @return A zero delta: no refund is taken until Phase 5.
+    /// @return The hook's delta: the forfeit and refund taken from the principal, zero for an aged removal.
+    // slither-disable-next-line reentrancy-no-eth
     function _afterRemoveLiquidity(
         address sender,
         PoolKey calldata key,
@@ -584,6 +589,7 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     /// @param delta The pool's swap delta, swapper-side signs, before any hook delta.
     /// @return The `afterSwap` selector.
     /// @return `+fee` in the unspecified (input) currency for a charged exact-output swap, else zero.
+    // slither-disable-next-line reentrancy-no-eth
     function _afterSwap(
         address sender,
         PoolKey calldata key,
@@ -594,7 +600,7 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
         PoolId poolId = key.toId();
         uint256 netIn = _netInput(delta, params.zeroForOne);
         uint256 fee;
-        int128 unspecified;
+        int128 unspecified = 0;
         if (params.amountSpecified < 0) {
             fee = _takeExactInFee();
         } else {
@@ -619,6 +625,7 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     ///      library reached by `delegatecall` (ADR-016), runs steps 1 to 6 against this contract's storage.
     /// @param key The pool key.
     /// @return poolId The pool's id, so a caller that needs it does not hash the key again.
+    // slither-disable-next-line incorrect-equality
     function _openBlock(PoolKey calldata key) internal returns (PoolId poolId) {
         poolId = key.toId();
         if (_opens[poolId].blockNumber == block.number) return poolId;
@@ -649,6 +656,7 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
     /// @param sender The swap's `sender`.
     /// @param netIn Net input `N` the pool took, in the side's input currency.
     /// @param fee Surcharge charged, in the same currency; zero when uncharged.
+    // slither-disable-next-line incorrect-equality
     function _recordSwap(PoolId poolId, Side side, address sender, uint256 netIn, uint256 fee) internal {
         if (fee != 0) {
             OpenState storage open = _opens[poolId];
@@ -867,6 +875,7 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
             poolId, V4Position.calculatePositionKey(sender, params.tickLower, params.tickUpper, params.salt)
         );
         OpenState storage open = _opens[poolId];
+        PoolConfig storage cfg = _configs[poolId];
         // The PoolManager calls afterAddLiquidity only for liquidityDelta > 0, and a v4 liquidity delta fits int128.
         // forge-lint: disable-next-line(unsafe-typecast)
         uint128 added = uint128(uint256(params.liquidityDelta));
@@ -874,6 +883,7 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
             _lots[id],
             _receipts[id],
             _ghost[poolId],
+            _withheld[poolId],
             PositionLedger.AddArgs({
                 ledgerId: id,
                 added: added,
@@ -882,7 +892,8 @@ contract LowtideHook is BaseHook, ReentrancyGuardTransient, IUnlockCallback, ILo
                 tickLower: params.tickLower,
                 tickUpper: params.tickUpper,
                 sqrtPriceX96: open.sqrtPriceX96,
-                bandBps: _configs[poolId].bandBps
+                bandBps: cfg.bandBps,
+                halfLife: cfg.halfLifeBlocks
             })
         );
     }

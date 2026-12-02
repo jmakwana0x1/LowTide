@@ -74,8 +74,8 @@ library EntryLog {
         if (sBid == 0 && sAsk == 0) return (0, 0);
         uint256 q = prev.blockNumber;
         uint8 flags = prev.flags;
-        uint256 wBid;
-        uint256 wAsk;
+        uint256 wBid = 0;
+        uint256 wAsk = 0;
         // SPEC 3 step 1 and 8.2: each side divides by its depth less the forfeited depth `X`, the contributions of
         // young parts removed in block q, so their share of S is paid to the rest; a zero denominator carries S.
         (uint256 dBid, uint256 dAsk) = (prev.depthBid, prev.depthAsk);

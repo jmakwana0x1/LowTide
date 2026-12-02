@@ -17,6 +17,7 @@ import {
     LotBook,
     NO_ENTRY,
     OpenState,
+    POINTER_CROSSINGS_PER_OPEN,
     POINTER_WORDS_PER_OPEN,
     PoolConfig,
     RING_SIZE,
@@ -84,6 +85,7 @@ library BlockOpen {
     /// @param ring The pool's ring of block records.
     /// @param ghost The pool's ghost book.
     /// @param books Every position's lots, by ledger id.
+    // slither-disable-next-line unused-return
     function open(
         OpenArgs memory a,
         PoolConfig storage cfg,
@@ -106,8 +108,15 @@ library BlockOpen {
         // Step 4: expire matured lots and move the young pointer, then walk FULL while some lot may be young, else
         // EARLY_STOP.
         GhostBook.expireMatured(ghost, books, EXPIRY_PER_OPEN, cfg.minStayBlocks);
-        bool reached =
-            GhostBook.movePointer(ghost, a.manager, a.poolId, a.tickSpacing, tick, POINTER_WORDS_PER_OPEN);
+        bool reached = GhostBook.movePointer(
+            ghost,
+            a.manager,
+            a.poolId,
+            a.tickSpacing,
+            tick,
+            POINTER_WORDS_PER_OPEN,
+            POINTER_CROSSINGS_PER_OPEN
+        );
         bool full = block.number < a.youngUntil;
         (uint160 eBid, uint160 eAsk) = BandEdges._bandEdges(sqrtPriceX96, cfg.bandBps);
         BandMeter.WalkParams memory params = BandMeter.WalkParams({

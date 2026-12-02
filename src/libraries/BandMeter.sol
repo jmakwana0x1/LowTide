@@ -77,6 +77,7 @@ library BandMeter {
     /// @param target Band edge to walk to, as sqrtPriceX96.
     /// @param depthTarget Early-stop depth in the side's input currency; 0 walks the band.
     /// @return p The parameters for `walk`.
+    // slither-disable-next-line unused-return
     function spotParams(
         IPoolManager manager,
         PoolId poolId,
@@ -106,6 +107,7 @@ library BandMeter {
     /// @param poolId The pool to walk.
     /// @param p Start state, target and early-stop depth.
     /// @return m The walk record.
+    // slither-disable-next-line unused-return
     function walk(IPoolManager manager, PoolId poolId, WalkParams memory p)
         external
         view

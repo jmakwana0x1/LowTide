@@ -16,6 +16,9 @@ uint256 constant EXPIRY_PER_OPEN = 8;
 /// @dev Global constant: bitmap words each open moves the young pointer across (SPEC 2.2, 8.3).
 uint256 constant POINTER_WORDS_PER_OPEN = 32;
 
+/// @dev Global constant: initialized ticks each open's pointer move crosses at most (SPEC 2.2, 8.3).
+uint256 constant POINTER_CROSSINGS_PER_OPEN = 256;
+
 /// @dev Global constant: fixed-point scale of entry rates `w` (SPEC 2.2), 2^96.
 uint256 constant RATE_SCALE = 1 << 96;
 
@@ -125,8 +128,8 @@ uint40 constant NO_ENTRY = type(uint40).max;
 /// @param depthAsk `D_ask(b)`, in token1; a lower bound when `FLAG_PROVEN_ASK` is set.
 /// @param pricedBid `P_bid(b) = D_bid + W_bid`, in token0, saturated.
 /// @param pricedAsk `P_ask(b) = D_ask + W_ask`, in token1, saturated.
-/// @param surchargeBid `S_bid(b)`, surcharge collected this block, in token0. Written from Phase 3.
-/// @param surchargeAsk `S_ask(b)`, surcharge collected this block, in token1. Written from Phase 3.
+/// @param surchargeBid `S_bid(b)`, surcharge collected this block, in token0.
+/// @param surchargeAsk `S_ask(b)`, surcharge collected this block, in token1.
 /// @param forfeitedBid `X_bid(b)`, the bid contributions of young parts removed this block that were present at its
 ///        open, in token0 (SPEC 8.2). Block `b`'s bid entry rate divides by `D_bid - X_bid`.
 /// @param forfeitedAsk `X_ask(b)`, the same on the ask side, in token1.
@@ -257,13 +260,17 @@ struct PoolCurrencies {
 }
 
 /// @notice Liquidity added to a position in one block (SPEC 1 "Lot", 8.1).
-/// @dev One slot. A lot is young while `block.number - addBlock < minStayBlocks`; adds to one position in one block
-///      merge into one lot, which keeps a stable index.
+/// @dev Two slots. A lot is young while `block.number - addBlock < minStayBlocks`; adds to one position in one block
+///      merge into one lot, which keeps a stable index and sums what its adds consumed.
 /// @param addBlock Block of the add, in blocks.
 /// @param liquidity Liquidity still held from this add, in liquidity units.
+/// @param consumedBid Bid withheld depth its adds consumed and a young exit has not given back, in token0 (SPEC 5.1).
+/// @param consumedAsk Ask withheld depth its adds consumed and a young exit has not given back, in token1 (SPEC 5.1).
 struct Lot {
     uint48 addBlock;
     uint128 liquidity;
+    uint128 consumedBid;
+    uint128 consumedAsk;
 }
 
 /// @notice A position's lots and its oldest unexpired one (SPEC 8.1).
@@ -326,6 +333,8 @@ struct YoungPart {
 /// @param firstBlock Block of the position's first add.
 /// @param lastChangeBlock Block of its latest liquidity change.
 /// @param entriesPresent Entries in which it had a nonzero contribution.
+/// @param youngExits Removals that drew any young liquidity, whether or not they paid anything back; saturates at
+///        `2^32 - 1`.
 /// @param earned0 Settled earnings in token0, gross.
 /// @param earned1 Settled earnings in token1, gross.
 /// @param suppliedBid Sum of its bid contributions over entries with `w_bid > 0`, in token0.
@@ -342,6 +351,7 @@ struct Receipt {
     uint64 firstBlock;
     uint64 lastChangeBlock;
     uint32 entriesPresent;
+    uint32 youngExits;
     uint128 earned0;
     uint128 earned1;
     uint128 suppliedBid;

@@ -12,7 +12,7 @@ import {MockDepthReceipt} from "../utils/MockDepthReceipt.sol";
 
 /// @title IncentivesTest
 /// @notice Property E-04 on `ReceiptGatedIncentives` against scripted receipts: a window pays exactly SPEC 10's formula,
-///         nothing when it shows a refund, a forfeit or a shortfall withdrawal, only to the owner of a settled position
+///         nothing when it shows a refund, a forfeit, a shortfall withdrawal or a young exit, only to the owner of a settled position
 ///         with no young liquidity, and never beyond the budget.
 /// @dev The consumer's only dependency is `IDepthReceipt` (SPEC 10), so its arithmetic and gating are tested against a
 ///      scripted provider; the real hook path is `IncentivesHookTest`. Expected payouts are SPEC 10 written out:
@@ -34,8 +34,9 @@ contract IncentivesTest is Test {
     uint128 internal constant SUPPLIED = 7e20;
     /// @notice Settle with no entry limit.
     uint256 internal constant ALL_ENTRIES = type(uint256).max;
-    /// @notice The six void conditions: refund or forfeit in either currency, shortfall withdrawal on either side.
-    uint256 internal constant VOID_KINDS = 6;
+    /// @notice The seven void conditions: refund or forfeit in either currency, shortfall withdrawal on either side, or
+    ///         a young exit.
+    uint256 internal constant VOID_KINDS = 7;
     /// @notice Most windows a budget fuzz claims.
     uint256 internal constant MAX_WINDOWS = 8;
     /// @notice Largest supplied depth per side per window in the budget fuzz: below `2^128`, as a receipt delta is.
@@ -69,7 +70,8 @@ contract IncentivesTest is Test {
     }
 
     /// @notice Property E-04: a clean window pays exactly SPEC 10's formula to the owner; windows with a refund, a
-    ///         forfeit or a shortfall withdrawal on either side each pay zero and start the next window.
+    ///         forfeit or a shortfall withdrawal on either side, or a young exit, each pay zero and start the next
+    ///         window.
     function test_E04_gatedByReceipt() public {
         DepthReceipt memory clean = _supplied();
         uint256 expected = RATE_BID * SUPPLIED / RATE_UNIT + RATE_ASK * SUPPLIED / RATE_UNIT;
@@ -217,8 +219,8 @@ contract IncentivesTest is Test {
         (r.suppliedBid, r.suppliedAsk) = (SUPPLIED, SUPPLIED);
     }
 
-    /// @notice Marks one void condition on a receipt: a refund or forfeit in either currency, or a shortfall withdrawal
-    ///         on either side.
+    /// @notice Marks one void condition on a receipt: a refund or forfeit in either currency, a shortfall withdrawal on
+    ///         either side, or a young exit.
     /// @param r The receipt, changed in place.
     /// @param kind Which field, 0 to `VOID_KINDS - 1`.
     function _taint(DepthReceipt memory r, uint256 kind) internal pure {
@@ -227,7 +229,8 @@ contract IncentivesTest is Test {
         else if (kind == 2) r.forfeited0 += 1;
         else if (kind == 3) r.forfeited1 += 1;
         else if (kind == 4) r.withdrawnInShortfallBid += 1;
-        else r.withdrawnInShortfallAsk += 1;
+        else if (kind == 5) r.withdrawnInShortfallAsk += 1;
+        else r.youngExits += 1;
     }
 
     /// @notice Scripts the receipt at a window's end, lets the window elapse, and claims as the owner.

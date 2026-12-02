@@ -633,8 +633,8 @@ contract LowtideHandler is Books, ReferenceLedger {
     /// @return True when some field decreased.
     function _decreased(DepthReceipt memory a, DepthReceipt memory b) internal pure returns (bool) {
         return b.firstBlock < a.firstBlock || b.lastChangeBlock < a.lastChangeBlock
-            || b.entriesPresent < a.entriesPresent || b.earned0 < a.earned0 || b.earned1 < a.earned1
-            || b.suppliedBid < a.suppliedBid || b.suppliedAsk < a.suppliedAsk
+            || b.entriesPresent < a.entriesPresent || b.youngExits < a.youngExits || b.earned0 < a.earned0
+            || b.earned1 < a.earned1 || b.suppliedBid < a.suppliedBid || b.suppliedAsk < a.suppliedAsk
             || b.addedInShortfallBid < a.addedInShortfallBid || b.addedInShortfallAsk < a.addedInShortfallAsk
             || b.withdrawnInShortfallBid < a.withdrawnInShortfallBid
             || b.withdrawnInShortfallAsk < a.withdrawnInShortfallAsk || b.refunded0 < a.refunded0

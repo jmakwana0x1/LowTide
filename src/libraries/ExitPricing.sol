@@ -168,11 +168,20 @@ library ExitPricing {
         WithheldState storage withheld,
         GhostState storage ghost
     ) external returns (uint256 take0, uint256 take1) {
-        (YoungPart[] memory parts, uint128 aged) = _consumeLots(book, ghost, a);
+        (YoungPart[] memory parts, uint128 aged, uint256 giveBid, uint256 giveAsk) =
+            _consumeLots(book, ghost, a);
+        // A young exit gives back the withheld depth its lots' adds consumed, so adds and removals never erase W
+        // (SPEC 5.1, R-05).
+        if (giveBid != 0 || giveAsk != 0) {
+            Withheld.accrue(withheld, block.number, a.halfLife, giveBid, giveAsk);
+        }
         // block.number < 2^48 on every chain this hook targets, below 2^64.
         // forge-lint: disable-next-line(unsafe-typecast)
         receipt.lastChangeBlock = uint64(block.number);
         if (parts.length != 0) {
+            // Counted even when the forfeit and refund floor to zero, so a consumer sees every young exit (SPEC 9, 10).
+            // Saturates rather than reverting, so the counter can never block a removal.
+            if (receipt.youngExits != type(uint32).max) receipt.youngExits++;
             (take0, take1) = _priceYoung(a, parts, receipt, owed, cursor, segments, entries, ring, open);
         }
         // After the young part, so the aged part is judged against the rate its own young exit raised (SPEC 8.5).
@@ -276,6 +285,7 @@ library ExitPricing {
     /// @param cursor The position's next unsettled entry.
     /// @param a The removal's fixed inputs.
     /// @param pass The running totals, updated in place.
+    // slither-disable-next-line incorrect-equality
     function _priceBlock(
         Entry[] storage entries,
         BlockRecord storage rec,
@@ -408,6 +418,7 @@ library ExitPricing {
     /// @param o The refund owed per block.
     /// @param a The removal's fixed inputs.
     /// @return t What was taken, and the principal left.
+    // slither-disable-next-line incorrect-equality
     function _takeRefunds(Owing memory o, ExitArgs memory a) private pure returns (Taken memory t) {
         // A positive int128 fits uint128.
         // forge-lint: disable-next-line(unsafe-typecast)
@@ -443,6 +454,7 @@ library ExitPricing {
     /// @param zeroToOne True to convert token0 into token1.
     /// @param available What is left in the target currency.
     /// @return The amount taken in the target currency.
+    // slither-disable-next-line incorrect-equality
     function _convertCapped(uint256 amount, uint160 sqrtPriceX96, bool zeroToOne, uint256 available)
         internal
         pure
@@ -605,6 +617,7 @@ library ExitPricing {
     /// @param sqrtPriceX96 The block's open price, as sqrtPriceX96.
     /// @return take0 Taken in token0.
     /// @return take1 Taken in token1.
+    // slither-disable-next-line incorrect-equality
     function _takeShortfall(uint256 short0, uint256 short1, uint256 w0, uint256 w1, uint160 sqrtPriceX96)
         private
         pure
@@ -622,16 +635,19 @@ library ExitPricing {
     ///         returns the young parts and the aged rest.
     /// @dev SPEC 8.1. Lots are consumed from the end backward down to `firstLive`: young lots give young parts, matured
     ///      but unexpired lots give aged liquidity, and every draw from an unexpired lot leaves the ghost book. What they
-    ///      do not cover comes from expired lots, already out of the ghost book, as aged liquidity. Bounded by the
+    ///      do not cover comes from expired lots, already out of the ghost book, as aged liquidity. Each young part gives
+    ///      back its share of what its lot's adds consumed from `W` (SPEC 5.1, `_giveBack`). Bounded by the
     ///      unexpired lots; the young ones, at most `minStay`, are the only ones that fill the buffer.
     /// @param book The position's lots.
     /// @param ghost The pool's ghost book.
     /// @param a The removal's fixed inputs.
     /// @return parts The young parts, youngest first.
     /// @return aged The liquidity removed from aged liquidity.
+    /// @return giveBid Bid withheld depth the young parts give back (SPEC 5.1), in token0.
+    /// @return giveAsk Ask withheld depth the young parts give back (SPEC 5.1), in token1.
     function _consumeLots(LotBook storage book, GhostState storage ghost, ExitArgs memory a)
         private
-        returns (YoungPart[] memory parts, uint128 aged)
+        returns (YoungPart[] memory parts, uint128 aged, uint256 giveBid, uint256 giveAsk)
     {
         Lot[] storage lots = book.lots;
         uint256 n = lots.length;
@@ -645,12 +661,18 @@ library ExitPricing {
         // EXPIRY_PER_OPEN and anyone can clear with `expire`.
         for (uint256 i = n; i > live && left != 0; i--) {
             Lot storage lot = lots[i - 1];
-            uint128 take = lot.liquidity < left ? lot.liquidity : left;
+            uint128 held = lot.liquidity;
+            uint128 take = held < left ? held : left;
             if (take == 0) continue;
-            lot.liquidity -= take;
+            if (block.number - lot.addBlock < a.minStay) {
+                buffer[count++] = YoungPart(lot.addBlock, take);
+                (uint256 gBid, uint256 gAsk) = _giveBack(lot, take, held, a.halfLife);
+                (giveBid, giveAsk) = (giveBid + gBid, giveAsk + gAsk);
+            } else {
+                aged += take;
+            }
+            lot.liquidity = held - take;
             left -= take;
-            if (block.number - lot.addBlock < a.minStay) buffer[count++] = YoungPart(lot.addBlock, take);
-            else aged += take;
         }
         // Every unexpired lot drawn leaves the ghost book. All of a position's lots share its range, and the ghost
         // update is linear in the amount, so one reversal of the total equals one per lot.
@@ -661,6 +683,37 @@ library ExitPricing {
         for (uint256 i; i < count; i++) {
             parts[i] = buffer[i];
         }
+    }
+
+    /// @notice A young part's share of the withheld depth its lot's adds consumed, decayed from the add block, and the
+    ///         lot's record of it reduced by the undecayed share.
+    /// @dev SPEC 5.1: `decay(floor(u * take / held), b - addBlock)` per side. The share rounds down and the decay rounds
+    ///      down (SPEC 13, "`W` consumed by an add, given back by a young exit"), so a young exit never gives back more
+    ///      than its add consumed. Each given-back amount is at most the lot's `u`, below `2^128`, so the caller's sums
+    ///      over at most `minStay` parts cannot overflow.
+    /// @param lot The lot drawn from.
+    /// @param take The liquidity drawn, in liquidity units.
+    /// @param held The lot's liquidity before the draw, in liquidity units; at least `take`, nonzero.
+    /// @param halfLife Half-life `H`, in blocks.
+    /// @return gBid Bid withheld depth given back, in token0.
+    /// @return gAsk Ask withheld depth given back, in token1.
+    function _giveBack(Lot storage lot, uint128 take, uint128 held, uint256 halfLife)
+        private
+        returns (uint256 gBid, uint256 gAsk)
+    {
+        uint128 uBid = lot.consumedBid;
+        uint128 uAsk = lot.consumedAsk;
+        if (uBid == 0 && uAsk == 0) return (0, 0);
+        // Rounds down (SPEC 13, "W consumed by an add, given back by a young exit"). share <= u because take <= held.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint128 shareBid = uint128(FullMath.mulDiv(uBid, take, held));
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint128 shareAsk = uint128(FullMath.mulDiv(uAsk, take, held));
+        (lot.consumedBid, lot.consumedAsk) = (uBid - shareBid, uAsk - shareAsk);
+        uint256 elapsed = block.number - lot.addBlock;
+        // Rounds down (SPEC 13, "Decay of W").
+        gBid = Withheld.decay(shareBid, elapsed, halfLife);
+        gAsk = Withheld.decay(shareAsk, elapsed, halfLife);
     }
 
     /// @notice Removes a removal's young parts from the live segments: each part from every segment with

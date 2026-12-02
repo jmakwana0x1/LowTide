@@ -28,7 +28,7 @@ import {
 import {Books} from "../utils/Books.sol";
 
 /// @title ExitTest
-/// @notice Properties R-04, R-05, X-04 and E-03 on the real PoolManager: aged removals credit their contribution to
+/// @notice Properties R-04, R-05, R-08, X-04 and E-03 on the real PoolManager: aged removals credit their contribution to
 ///         `W`, young removals forfeit exactly what they earned (from `owed`, or from the withdrawal once claimed), and
 ///         the receipt records shortfall withdrawals (SPEC 5.1, 8.1, 8.2, 8.5, 9).
 /// @dev Positions here are added through a direct router (`PoolModifyLiquidityTest`), so removals can be partial and
@@ -63,6 +63,12 @@ contract ExitTest is Books {
     bytes32 internal constant AGED_SALT = bytes32(uint256(31));
     /// @notice Salt of a young direct position in the rate-in-force tests.
     bytes32 internal constant YOUNG_SALT = bytes32(uint256(32));
+    /// @notice Blocks between an aged withdrawal and a later add in the R-08 test.
+    uint256 internal constant READD_DELAY = 10;
+    /// @notice Salt of a two-sided direct position on `[-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH)`, which sets `W` on both sides.
+    bytes32 internal constant TWO_SIDED_SALT = bytes32(uint256(41));
+    /// @notice Salt of a position that adds and removes young in the R-05 tests.
+    bytes32 internal constant FLASH_SALT = bytes32(uint256(42));
     /// @notice Most surcharged blocks a forfeit fuzz builds.
     uint256 internal constant MAX_BLOCKS = 6;
 
@@ -137,6 +143,110 @@ contract ExitTest is Books {
         vm.roll(vm.getBlockNumber() + 1);
         _poke();
         assertEq(hook.openOf(bookId).pricedAsk, before.pricedAsk, "priced depth returns to its level");
+    }
+
+    /// @notice Property R-05: adding and removing liquidity in one block, from a position with no history, leaves
+    ///         withheld depth where it was on both sides, and the next open's rate unchanged before decay.
+    /// @dev The 6a security review's repro: before SPEC 1.1.23 the add consumed `W` and the same-block young removal
+    ///      paid nothing and gave nothing back, so `W` was erased for free. The aged removal is the block's first call.
+    function test_R05_flashAddKeepsWithheld() public {
+        _modifyAt(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, int256(uint256(LOT)), TWO_SIDED_SALT);
+        vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS + 1);
+        _modifyAt(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, -int256(uint256(LOT / 2)), TWO_SIDED_SALT);
+        OpenState memory before = hook.openOf(bookId);
+        (uint256 w0Bid, uint256 w0Ask,) = hook.withheldOf(bookId);
+
+        _modifyAt(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, int256(uint256(LOT)), FLASH_SALT);
+        _modifyAt(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, -int256(uint256(LOT)), FLASH_SALT);
+
+        (uint256 w1Bid, uint256 w1Ask,) = hook.withheldOf(bookId);
+        assertGt(w0Bid, 0, "premise: bid W set");
+        assertGt(w0Ask, 0, "premise: ask W set");
+        assertEq(w1Bid, w0Bid, "bid W unchanged");
+        assertEq(w1Ask, w0Ask, "ask W unchanged");
+        vm.roll(vm.getBlockNumber() + 1);
+        _poke();
+        // Before decay, as R-04 is stated: the next open's depth plus the W the flash left undecayed.
+        assertEq(
+            _specRate(uint256(hook.openOf(bookId).depthAsk) + w1Ask), before.rateAsk, "the rate is unchanged"
+        );
+    }
+
+    /// @notice Property R-05: a young exit drawing part of a lot gives back that share of what the lot's add consumed,
+    ///         rounded down, on both sides.
+    /// @dev Same block throughout, so no decay applies: expected values are SPEC 5.1 written out, `W - u + floor(u *
+    ///      x / L)` with `u = min(W, c)`, and the contributions from `BandMeter.contributionAt` (M-04, M-05).
+    function test_R05_youngExitGivesBackConsumed() public {
+        _modifyAt(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, int256(uint256(LOT)), TWO_SIDED_SALT);
+        vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS + 1);
+        _modifyAt(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, -int256(uint256(LOT / 2)), TWO_SIDED_SALT);
+        (uint256 w0Bid, uint256 w0Ask,) = hook.withheldOf(bookId);
+        (uint256 cBid, uint256 cAsk) = _twoSided(LOT / 4, hook.openOf(bookId).sqrtPriceX96);
+        _modifyAt(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, int256(uint256(LOT / 4)), FLASH_SALT);
+
+        _modifyAt(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, -int256(uint256(LOT / 12)), FLASH_SALT);
+
+        (uint256 w1Bid, uint256 w1Ask,) = hook.withheldOf(bookId);
+        assertGt(w0Bid, cBid, "premise: the add consumes its whole bid contribution");
+        assertGt(w0Ask, cAsk, "premise: the add consumes its whole ask contribution");
+        // A third of the lot leaves: the share given back is floor(u * (L / 3) / L) with L = LOT / 4.
+        assertEq(w1Bid, w0Bid - cBid + cBid * (LOT / 12) / (LOT / 4), "bid: W - u + floor(u * x / L)");
+        assertEq(w1Ask, w0Ask - cAsk + cAsk * (LOT / 12) / (LOT / 4), "ask: W - u + floor(u * x / L)");
+    }
+
+    /// @notice Property R-08: an add by another position consumes withheld depth by its own contribution on both
+    ///         sides, floored at zero, and rebases `W` at the add's block.
+    /// @dev An aged withdrawal of half a two-sided lot sets `W` on both sides; in the same block a quarter lot is added
+    ///      by a second position, so no decay applies and the expected values are SPEC 5.1 written out, `W - c`. Later,
+    ///      half a lot added by a third position floors both sides at zero and rebases `W` at its block.
+    function test_R08_readdConsumesWithheld() public {
+        _modifyAt(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, int256(uint256(LOT)), TWO_SIDED_SALT);
+        vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS + 1);
+        _modifyAt(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, -int256(uint256(LOT / 2)), TWO_SIDED_SALT);
+        (uint256 w0Bid, uint256 w0Ask,) = hook.withheldOf(bookId);
+        (uint256 cBid, uint256 cAsk) = _twoSided(LOT / 4, hook.openOf(bookId).sqrtPriceX96);
+
+        _modifyAt(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, int256(uint256(LOT / 4)), AGED_SALT);
+
+        (uint256 w1Bid, uint256 w1Ask,) = hook.withheldOf(bookId);
+        assertGt(w0Bid, cBid, "premise: the quarter lot leaves some bid W");
+        assertGt(w0Ask, cAsk, "premise: the quarter lot leaves some ask W");
+        assertEq(w1Bid, w0Bid - cBid, "bid: W less the add's contribution");
+        assertEq(w1Ask, w0Ask - cAsk, "ask: W less the add's contribution");
+        vm.roll(vm.getBlockNumber() + READD_DELAY);
+        _modifyAt(-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH, int256(uint256(LOT / 2)), YOUNG_SALT);
+        (uint256 w2Bid, uint256 w2Ask, uint256 b2) = hook.withheldOf(bookId);
+        assertEq(w2Bid + w2Ask, 0, "floored at zero on both sides");
+        assertEq(b2, vm.getBlockNumber(), "rebased at the add's block");
+    }
+
+    /// @notice Property R-08: removing aged liquidity and re-adding it in the same block, from another position, never
+    ///         leaves priced depth above its level before the cycle, beyond the M-04 gap.
+    /// @dev Before SPEC 1.1.22 the cycle counted the depth twice, once in `D` and once in `W`, and suppressed the rate.
+    ///      The removal is the block's first call, so both changes happen at one open price and the contributions match.
+    function test_R08_cycleNeverInflatesPriced() public {
+        _modify(int256(uint256(LOT)));
+        vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS + 1);
+        (, uint160 eAsk) = _edges(DEFAULT_BAND_BPS);
+        uint256 steps = _walk(eAsk, 0).steps;
+
+        _modify(-int256(uint256(LOT / 2)));
+        _modifyAt(LOWER, BOOK_HALF_WIDTH, int256(uint256(LOT / 2)), AGED_SALT);
+
+        OpenState memory before = hook.openOf(bookId);
+        (, uint256 w0Ask,) = hook.withheldOf(bookId);
+        vm.roll(vm.getBlockNumber() + 1);
+        _poke();
+        OpenState memory next = hook.openOf(bookId);
+        assertEq(w0Ask, 0, "the re-add consumed the withdrawal's W");
+        assertApproxEqAbs(
+            // The re-adding position is a third position in the ask band, so the M-04 gap's n grows by one.
+            next.pricedAsk,
+            before.pricedAsk,
+            steps + ASK_BAND_POSITIONS + 1,
+            "priced depth within the M-04 gap"
+        );
+        assertEq(next.rateAsk, before.rateAsk, "the rate is unchanged");
     }
 
     // ------------------------------------------------------------------------------------------------ X-04
@@ -681,6 +791,24 @@ contract ExitTest is Books {
             sqrtPriceX96,
             eAsk
         );
+    }
+
+    /// @notice Both sides' contributions of a position on `[-BOOK_HALF_WIDTH, BOOK_HALF_WIDTH)` at an open price
+    ///         (SPEC 4.4).
+    /// @param liquidity The liquidity.
+    /// @param sqrtPriceX96 The open price.
+    /// @return cBid The bid contribution, in token0.
+    /// @return cAsk The ask contribution, in token1.
+    function _twoSided(uint128 liquidity, uint160 sqrtPriceX96)
+        internal
+        pure
+        returns (uint256 cBid, uint256 cAsk)
+    {
+        (uint160 eBid, uint160 eAsk) = BandEdges._bandEdges(sqrtPriceX96, DEFAULT_BAND_BPS);
+        uint160 sl = TickMath.getSqrtPriceAtTick(-BOOK_HALF_WIDTH);
+        uint160 su = TickMath.getSqrtPriceAtTick(BOOK_HALF_WIDTH);
+        cBid = BandMeter.contributionAt(liquidity, sl, su, sqrtPriceX96, eBid);
+        cAsk = BandMeter.contributionAt(liquidity, sl, su, sqrtPriceX96, eAsk);
     }
 
     /// @notice The v4 key of a direct-router position on `[LOWER, BOOK_HALF_WIDTH)`.

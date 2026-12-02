@@ -33,6 +33,8 @@ contract IncentivesHookTest is Books {
     int256 internal constant CHARGED_IN = -1e21;
     /// @notice A bid probe that opens a block, in token0.
     int256 internal constant PROBE_IN = -1e15;
+    /// @notice The young lot of the zero-forfeit exit, as a fraction of `LOT`.
+    uint256 internal constant YOUNG_FRACTION = 4;
     /// @notice Settle with no entry limit.
     uint256 internal constant ALL_ENTRIES = type(uint256).max;
 
@@ -135,6 +137,44 @@ contract IncentivesHookTest is Books {
         assertGt(r.refunded1 + r.forfeited1, 0, "premise: the young exit paid back");
         assertGt(r.suppliedAsk, 0, "premise: it supplied depth in the window");
         assertEq(paid, 0, "a window with a refund or forfeit pays nothing");
+    }
+
+    /// @notice Property E-04: a young exit whose forfeit and refund are both zero still counts in `youngExits`, and voids
+    ///         the window it falls in.
+    /// @dev An aged direct position supplies surcharged ask depth and settles; then it adds a lot and removes exactly
+    ///      that lot in the next block, with no surcharged block between, so the young exit pays nothing back.
+    function test_E04_youngExitCounted() public {
+        PoolModifyLiquidityTest router = new PoolModifyLiquidityTest(manager);
+        token0.approve(address(router), type(uint256).max);
+        token1.approve(address(router), type(uint256).max);
+        ModifyLiquidityParams memory add = ModifyLiquidityParams({
+            tickLower: 0, tickUpper: BOOK_HALF_WIDTH, liquidityDelta: int256(uint256(LOT)), salt: 0
+        });
+        router.modifyLiquidity(bookKey, add, "");
+        bytes32 key = V4Position.calculatePositionKey(address(router), 0, BOOK_HALF_WIDTH, 0);
+        vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS + 1);
+        _probeAndSettle(key);
+        vm.prank(address(router));
+        program.register(key, ALL_ENTRIES);
+        _surchargedBlocks(WINDOW);
+        _probeAndSettle(key);
+        DepthReceipt memory before = hook.receiptOf(bookId, key);
+        add.liquidityDelta = int256(uint256(LOT / YOUNG_FRACTION));
+        router.modifyLiquidity(bookKey, add, "");
+        vm.roll(vm.getBlockNumber() + 1);
+
+        add.liquidityDelta = -add.liquidityDelta;
+        router.modifyLiquidity(bookKey, add, "");
+
+        DepthReceipt memory r = hook.receiptOf(bookId, key);
+        assertEq(r.youngExits, before.youngExits + 1, "the young exit is counted");
+        assertEq(r.refunded1 + r.forfeited1 + r.refunded0 + r.forfeited0, 0, "premise: it paid nothing back");
+        vm.roll(vm.getBlockNumber() + DEFAULT_MIN_STAY_BLOCKS);
+        _probeAndSettle(key);
+        vm.prank(address(router));
+        uint256 paid = program.claimIncentive(key, ALL_ENTRIES);
+        assertGt(hook.receiptOf(bookId, key).suppliedAsk, 0, "premise: it supplied depth in the window");
+        assertEq(paid, 0, "a window with a young exit pays nothing");
     }
 
     /// @notice Adds an ask-side PositionManager position, ages it past `k`, settles it, and registers it.
