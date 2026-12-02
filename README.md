@@ -1,24 +1,25 @@
 # LOWTIDE
 
-
-
-A Uniswap v4 hook for the UHI11 Hookathon. Theme: Active Management and Curated Liquidity.
+A Uniswap v4 hook that prices thin books. Built for the UHI11 Hookathon, theme: Active Management and Curated Liquidity.
 
 LOWTIDE makes executable depth the unit of both price and pay. At the first hook call of each block it measures exactly how much input moves the price to 2% above and 2% below the block-open price. When one side's depth is short of a curator's target, swaps that consume that side pay a surcharge. Each block's surcharge goes to the liquidity present at that block's open, pro rata to its exact contribution to that depth. Liquidity that leaves young pays back the discount it created, and every position keeps a receipt that other contracts can read.
 
-**Status:** in development, phase P6 (hardening) of P0 to P8. Gas, test counts, mutation score and coverage appear in this file only once `make report` generates them (P8). Until then this README describes the mechanism and how to check it. It makes no measured claims.
+**Live on Unichain Sepolia.** The hook is deployed and verified at [`0xad03942a0FEdC9aAF2C38C5c637964983e4c6Fcd`](https://sepolia.uniscan.xyz/address/0xad03942a0FEdC9aAF2C38C5c637964983e4c6Fcd), and all six demo steps ran on chain. [See the deployment and every demo transaction](#live-on-unichain-sepolia).
 
 ## Contents
 
 - [Why](#why)
 - [The mechanism in one picture](#the-mechanism-in-one-picture)
 - [How it works](#how-it-works)
+- [Live on Unichain Sepolia](#live-on-unichain-sepolia)
+- [How deeply it is tested](#how-deeply-it-is-tested)
+- [Backtest: how often a 2% band runs short](#backtest-how-often-a-2-band-runs-short)
+- [Claims Ledger](#claims-ledger)
 - [Where to look in the code](#where-to-look-in-the-code)
-- [How it is tested](#how-it-is-tested)
 - [Verify it yourself](#verify-it-yourself)
 - [Hook permissions](#hook-permissions)
 - [Security and known limitations](#security-and-known-limitations)
-- [Gas, test counts and the Claims Ledger](#gas-test-counts-and-the-claims-ledger)
+- [Gas](#gas)
 - [Documents](#documents)
 - [How this was built](#how-this-was-built)
 
@@ -56,7 +57,7 @@ At the first hook call of each block, the open walks the pool's own tick bitmap 
 
 ### 2. Pricing: withdrawals cannot switch it on
 
-The rate is a linear ramp on the shortfall of priced depth `P = D + W` below the curator's target, with a threshold and a cap (R-01, R-02). Withheld depth `W` adds back what aged liquidity took with it when it left. At the price where it left, an aged withdrawal therefore leaves priced depth unchanged and does not switch the surcharge on (R-04). `W` then decays with a half-life, so depth that stays away is priced as a real departure once it has decayed (SPEC 14.1). Since SPEC 1.1.22, every add consumes `W` by its own contribution. Removing depth and adding it back therefore counts it once, not twice (R-08). Spec: [SPEC 5](docs/SPEC.md).
+The rate is a linear ramp on the shortfall of priced depth `P = D + W` below the curator's target, with a threshold and a cap (R-01, R-02). Withheld depth `W` adds back what aged liquidity took with it when it left. At the price where it left, an aged withdrawal therefore leaves priced depth unchanged and does not switch the surcharge on (R-04). `W` then decays with a half-life, so depth that stays away is priced as a real departure once it has decayed (SPEC 14.1). Every add consumes `W` by its own contribution, so removing depth and adding it back counts it once, not twice (R-08). The add stores what it consumed on its lot, and a young exit gives that back, so adding and removing liquidity, even in one block, cannot erase `W` (R-05). Spec: [SPEC 5](docs/SPEC.md).
 
 ### 3. Collection: return deltas into ERC-6909
 
@@ -73,6 +74,204 @@ Liquidity younger than `k` blocks is young. A removal draws on its own lots youn
 ### 6. Receipts and a consumer: `receiptOf` and `ReceiptGatedIncentives`
 
 Every position keeps a receipt whose fields only grow (E-01). It records depth supplied while a side was short, earnings, refunds, forfeits, withdrawals during a shortfall, and young exits. `IDepthReceipt` lets any contract read it. `ReceiptGatedIncentives` is a reference consumer. A sponsor funds it for one pool, and it pays positions per unit of depth they supplied over a window. It pays nothing for a window with a refund, a forfeit, a withdrawal during a shortfall, or a young exit (E-04). Spec: [SPEC 9, 10](docs/SPEC.md).
+
+## Live on Unichain Sepolia
+
+Deployed with `script/Deploy.s.sol` through the canonical CREATE2 deployer at an address mined for exactly the SPEC 11 permission flags, with its six linked libraries, and verified on the explorer. `script/CreatePool.s.sol` registered a demo pool at a 2% band, and `script/Demo.s.sol` ran the six demo steps. `make sepolia-all` does all of it in one command, including the wait while positions age.
+
+<!-- report:begin deployments -->
+| Contract | Address (Unichain Sepolia, 1301) |
+|---|---|
+| LowtideHook | [`0xad03942a0FEdC9aAF2C38C5c637964983e4c6Fcd`](https://sepolia.uniscan.xyz/address/0xad03942a0FEdC9aAF2C38C5c637964983e4c6Fcd) |
+| ReceiptGatedIncentives | [`0x924525783Fb93044Eb469f8c3F39a65E72267230`](https://sepolia.uniscan.xyz/address/0x924525783Fb93044Eb469f8c3F39a65E72267230) |
+| Demo token 0 | [`0x0A62804a18ea1FB47741D79407D73FC30D9Ff2a1`](https://sepolia.uniscan.xyz/address/0x0A62804a18ea1FB47741D79407D73FC30D9Ff2a1) |
+| Demo token 1 | [`0xbCa125361A9725DE2bAdb22C1aa77062A621F2f7`](https://sepolia.uniscan.xyz/address/0xbCa125361A9725DE2bAdb22C1aa77062A621F2f7) |
+| Demo router | [`0xB72316acd42B0bd2CA7DB9a3Fd1C45E632dC704b`](https://sepolia.uniscan.xyz/address/0xB72316acd42B0bd2CA7DB9a3Fd1C45E632dC704b) |
+
+Demo pool id: `0xd9fd204ff924fbe01c23c974e84b85204b321fd43478fbfb27870c88a136134e`. Every demo transaction is in `broadcast/Demo.s.sol/1301/`.
+<!-- report:end deployments -->
+
+### The demo, transaction by transaction
+
+<!-- report:begin demo -->
+| Step | What happens | Property | What the chain shows | Transactions |
+|---|---|---|---|---|
+| 1 | Baseline: the base book, LP A and LP B add liquidity; LP A and LP B start incentive windows. | R-01 | no LOWTIDE event | [`0x70d57e8b`](https://sepolia.uniscan.xyz/tx/0x70d57e8b4c4fd778a93f315e71bb91413a3a973c5891ab734496e9b5c95a1606), [`0xa44ebda2`](https://sepolia.uniscan.xyz/tx/0xa44ebda258de522e21147670ba49618fa4c666bb790c0b24214b0948c87c7a91), [`0x6584071a`](https://sepolia.uniscan.xyz/tx/0x6584071af1c625cf621e525c6ae9fea7cf08f055ac022825e83d3e609745a179), [`0x267a4e05`](https://sepolia.uniscan.xyz/tx/0x267a4e05066c80910107de373b9f5ce0c3eee345dd6f16db958206f70718a653), [`0x6c697e98`](https://sepolia.uniscan.xyz/tx/0x6c697e985c55160d3b8fdc0e2416e3b127a6f6549eccd509b8c1289e134c9386) |
+| 2 | LP B withdraws half its aged liquidity; the next buy opens a new block. | R-04 | withheld 9,950.49 ask, 0.00 bid | [`0xd281f8f0`](https://sepolia.uniscan.xyz/tx/0xd281f8f059314398950b43777dc03ee5a7455632c20c21252a09110140f1cf49), [`0x88442f79`](https://sepolia.uniscan.xyz/tx/0x88442f79cf98a3a842942cd880952023961f15fd388450bfa59618eb4090cc23) |
+| 3 | A large buy pushes the price past the base book; the next buy pays on the short ask. | C-01, C-03 | surcharge 2.28 on 997.72 net input (ask) | [`0xfcf15d4f`](https://sepolia.uniscan.xyz/tx/0xfcf15d4f52f4e7c976da89412d0a31d9e2fed380df037b6166a0f2f3b40ed339), [`0xf47e2acf`](https://sepolia.uniscan.xyz/tx/0xf47e2acf4628c3a83e993b05c13e57e2ec4fef3f6f040dcb01d6174734c35b6f) |
+| 4 | JIT: add, buy and remove in one transaction. | D-03 | surcharge 2.60 on 997.40 net input (ask); young exit: refund 0.00, forfeit 0.00 | [`0xed87de21`](https://sepolia.uniscan.xyz/tx/0xed87de21382a39a9b668ddd0b497f6b0311077a863777cdf979758202aed2b36) |
+| 5 | A spoof adds young depth, a buy prices against it, the spoof leaves young. | X-01 | young exit: refund 3.12, forfeit 0.00 | [`0x5b0b7c81`](https://sepolia.uniscan.xyz/tx/0x5b0b7c819433f3723771c0f5b3d02651c5ced46f89d3d30451fb4cfc6ebb01dd), [`0x10845f97`](https://sepolia.uniscan.xyz/tx/0x10845f979cefb391d16791bda13134d5f18b498d412976b3246b2e15a3e02707), [`0x72c9360c`](https://sepolia.uniscan.xyz/tx/0x72c9360c58b73080ea245946e2219516d269046460e310df2c1fc5110f3186ba) |
+| 6 | LP B withdraws during the shortfall; both positions settle and claim their windows. | E-04 | withheld 5,159.92 ask, 4,894.59 bid; incentive 123,809.03; incentive 0.00 (voided) | [`0x1d4277ea`](https://sepolia.uniscan.xyz/tx/0x1d4277ea84dbfe4d63eb73034582f8015016bb33257f5146563ce9c6077c7f28), [`0x25fdcf71`](https://sepolia.uniscan.xyz/tx/0x25fdcf71621f9d8d6e46b4649db6a58ff65b277033f259983b90fbcce8b68b19), [`0x978db53d`](https://sepolia.uniscan.xyz/tx/0x978db53d3c3a59feaf8567200a89c50ec88211191d46cd0c2c854969bed05d0e), [`0x93484370`](https://sepolia.uniscan.xyz/tx/0x93484370ce9b36be69723363260141345a4482b98b9b769e72f6058a5652f73f), [`0xc2942fe5`](https://sepolia.uniscan.xyz/tx/0xc2942fe5f0e1ea99767e598331c29c589f61799b35d6a65f92bac3cfb0964c30) |
+
+Decoded from the committed broadcast records (`broadcast/Demo.s.sol/1301/`) by `make report`; every transaction links to the explorer. Amounts are in demo-token units. The same six claims are asserted on a fork of Unichain Sepolia against the live hook by `test/fork/UnichainSepolia.t.sol`.
+<!-- report:end demo -->
+
+### The depth bar, live
+
+`dashboard/index.html` draws the depth bar from the hook's live state: priced depth on each side against the curator's target and threshold, red with its rate when a side is short. It is one static file with no build step. Serve the repository root and open it:
+
+```bash
+python3 -m http.server 8000   # then open http://localhost:8000/dashboard/
+```
+
+### Read the hook yourself
+
+```bash
+RPC=https://sepolia.unichain.org
+HOOK=0xad03942a0FEdC9aAF2C38C5c637964983e4c6Fcd
+POOL=0xd9fd204ff924fbe01c23c974e84b85204b321fd43478fbfb27870c88a136134e
+cast call $HOOK "openOf(bytes32)((uint48,uint24,uint24,uint8,uint160,uint128,uint128,uint128,uint128,uint128,uint128,uint128,uint128))" $POOL --rpc-url $RPC
+cast call $HOOK "configOf(bytes32)((uint16,uint16,uint24,uint32,uint16,uint128,uint128,address))" $POOL --rpc-url $RPC
+```
+
+`openOf` returns the current block's open: block, bid and ask rate in pips, flags, price, measured depth, priced depth, surcharge and forfeited depth per side.
+
+## How deeply it is tested
+
+Every rule in [docs/SPEC.md](docs/SPEC.md) is a numbered property in [docs/PROPERTIES.md](docs/PROPERTIES.md), and every test is named after the property it checks (`invariant_D01_conservation`, `check_R01_zeroAtOrAboveThreshold`, `testDiff_M01_meterEqualsPoolSwap_ask`). Most properties are checked by more than one engine, each independently: a Foundry handler, a Python reference that shares no code with `src/`, a symbolic prover, and two more fuzzers on the same properties.
+
+```mermaid
+flowchart LR
+    S[SPEC.md: normative rules] --> P[PROPERTIES.md: numbered properties]
+    P --> U[Unit and fuzz]
+    P --> I[Stateful invariants]
+    P --> X[Differential vs Python reference]
+    P --> H[Halmos symbolic]
+    P --> CH[Chimera on Echidna and Medusa]
+    U & I & X & H & CH --> CI[CI on every push]
+```
+
+The diagram, in words: the spec is the source of truth. Each rule becomes a numbered property, and each property is checked by one or more engines, which CI runs on every push to `main`.
+
+### How hard each engine runs
+
+<!-- report:begin depth -->
+| Engine | How hard it runs |
+|---|---|
+| Foundry invariants (deep, CI) | 3 suites (LowtideInvariants, MeterInvariants, OpenInvariants), 1,000 runs of 500 calls: 500,000 handler calls per suite, every invariant checked after each call |
+| Foundry fuzz | 1,000 runs per fuzz test, on every push |
+| Echidna | 100,000 calls, sequences of 100, on the Chimera properties |
+| Medusa | 3,000 s on 4 workers, sequences of 100, on the same properties |
+| Halmos | every input of the stated width at once: a proof, not a sample |
+| Differential | zero tolerance against independent Python references (`reference/`) |
+<!-- report:end depth -->
+
+The main invariant handler drives honest LPs, JIT, single and split spoofers, aged withdrawers, traders, settlers, claimers and a keeper against a real PoolManager and PositionManager, and checks every settlement and claim against a brute-force ledger oracle. The same handler actions and properties run on Foundry, Echidna and Medusa through Chimera (`test/recon/`).
+
+### Test functions per engine
+
+<!-- report:begin tests -->
+| Engine | Test functions | Command |
+|---|---|---|
+| Foundry unit | 144 | `forge test` |
+| Chimera (Echidna, Medusa, Foundry) | 21 | `make fuzz-all` |
+| Halmos | 10 | `make halmos-all` |
+| Halmos (deferred, not gating) | 7 | `make halmos-deferred CHECK=...` (by hand) |
+| Foundry invariants | 40 | `make invariant` |
+| Foundry fuzz | 26 | `forge test` |
+| Differential (Python reference) | 10 | `make diff` |
+
+Counted from the test sources by name prefix (`test_`, `testFuzz_`, `invariant_`, `check_`, `property_`, `testDiff_`). CI runs every other engine on every push; the deferred Halmos checks run by hand, and docs/PROPERTIES.md records each result. Mutation testing is not measured (G-02 open, [docs/MUTATION.md](docs/MUTATION.md)).
+<!-- report:end tests -->
+
+### Property families
+
+| Family | What it guards | Example properties |
+|---|---|---|
+| M: the meter | Measured depth equals what the PoolManager would actually charge, at zero tolerance | M-01 meter equals a real pool swap; M-04 contributions never exceed depth; M-08 decline, never guess |
+| R: pricing | The rate is a function of priced depth, set at the open | R-03 the rate a swap pays never falls within a block; R-04 aged withdrawals never raise it; R-07 the open is the first call; R-08 re-adds never double count |
+| C: collection | Swappers pay exactly the fee, only on the short side | C-01 only the short side pays; C-02 exact amounts; C-05 the hook never blocks a swap the bare pool accepts, except an exact-input swap stopped by its price limit on a short side (SPEC 14.10) |
+| D: distribution | Every token is accounted for and paid to the right position | D-01 conservation; D-02 solvency; D-03 JIT earns zero; D-05 earnings equal a brute-force oracle |
+| X: exit pricing | Young exits pay back the discount they created; spoofing never profits | X-02 spoofing never profits, within rounding; X-03 aged exits are free; X-06 split spoofs pay jointly |
+| E: receipts | Receipts only grow and a consumer can price against them | E-01 monotone; E-02 supplied depth equals the reference; E-04 incentives gated by the receipt |
+| S: safety | Permissions, identity, reentrancy, rounding direction | S-02 only `createPool` initializes; S-03 only the owner claims; S-04 every rounding site at its boundary |
+| G: budgets | Gas and mutation budgets are published and enforced | G-01 every gas path has a snapshot; G-02 mutation score target |
+
+### What review and testing found, and what was fixed
+
+The engines and reviews found real problems, and each was fixed spec first, with a test that fails without the fix.
+
+- **Withheld depth could be inflated by churn** (security review, P6). Removing aged depth and adding it back counted it twice. Fix: every add consumes `W` (SPEC 1.1.22, R-08).
+- **The first fix opened a free attack** (security review of that fix). Adding and removing liquidity in one block erased `W` at no cost, letting an aged withdrawal switch the surcharge on. Fix: a young exit gives back what its add consumed (SPEC 1.1.23, R-05); `test_R05_flashAddKeepsWithheld` is the attack.
+- **A few dust ticks could stall the young-depth pointer.** Fix: the pointer budgets bitmap words and tick crossings separately (SPEC 1.1.22, X-07); `test_X07_denseWordDoesNotLag` fails under the old count.
+- **An incentive window could hide a young exit that paid nothing back.** Fix: receipts count young exits, and `ReceiptGatedIncentives` voids such windows (SPEC 1.1.22, E-04).
+- **Slither flagged a reentrancy path in `ReceiptGatedIncentives`.** Fix: both writers are non-reentrant (SPEC 1.1.24); `test_E04_providerCannotReenter` uses a hostile receipt provider.
+- **Echidna exposed a fixture bug** that Foundry's defaults hid: a block number passed as a timestamp deadline.
+- **A full anvil rehearsal of the deploy** found two script bugs before anything went on chain: PositionManager deadlines without slack, and gas estimates that missed each block's open.
+
+### What is not proven
+
+- **Mutation score: not measured.** One via-IR rebuild per mutant does not fit CI limits ([docs/MUTATION.md](docs/MUTATION.md), G-02).
+- **Seven Halmos checks and `LedgerModel` did not close** on CI (timeouts, or a runner out of memory) and found no counterexample. They run by hand (`.github/workflows/symbolic-deferred.yml`); each property names the fuzz or invariant test that carries it.
+
+## Backtest: how often a 2% band runs short
+
+`reference/backtest/run.py` replays daily exact book readings of mainnet Uniswap v3 pools (`reference/backtest/data/`). For each pool and side the target is that side's own 90-day median depth, the depth a curator would call usual; a reading is short below 75% of it, and the toll follows the SPEC 5.3 ramp with a 1% cap. Readings are daily samples, so the result is a share of sampled blocks, not of every block. `make backtest` regenerates it, and the script fails if the data stops reproducing these numbers.
+
+<!-- report:begin backtest -->
+| Group | Readings short | Average toll when short |
+|---|---|---|
+| Blue chips (8 pools) | 223 of 1,440 (15.5%) | 0.21% |
+| Others (15 pools) | 501 of 2,613 (19.2%) | 0.39% |
+
+| Pool | Group | Days with a side short |
+|---|---|---|
+| ENA/WETH 0.30% | Others | 41 |
+| UNI/WETH 0.30% | Others | 41 |
+| 1INCH/WETH 1.00% | Others | 40 |
+| LDO/WETH 0.30% | Others | 38 |
+| WETH/ONDO 0.30% | Others | 35 |
+| WETH/USDT 0.30% | Blue chips | 34 |
+| WBTC/USDC 0.30% | Blue chips | 32 |
+| USDC/WETH 0.05% | Blue chips | 27 |
+| AAVE/WETH 0.30% | Others | 26 |
+| USDC/WETH 0.30% | Blue chips | 23 |
+| USDC/COMP 1.00% | Others | 20 |
+| WETH/USDT 0.05% | Blue chips | 18 |
+| PEPE/WETH 0.30% | Others | 17 |
+| WETH/ENS 0.30% | Others | 17 |
+| LINK/WETH 0.30% | Others | 7 |
+| WBTC/WETH 0.05% | Blue chips | 7 |
+| WBTC/WETH 0.30% | Blue chips | 7 |
+| WETH/SPX 0.30% | Others | 5 |
+| APE/WETH 0.30% | Others | 0 |
+| DAI/WETH 0.30% | Blue chips | 0 |
+| MKR/WETH 0.30% | Others | 0 |
+| SHIB/WETH 1.00% | Others | 0 |
+| WETH/CRV 1.00% | Others | 0 |
+
+Declined walks (zero depth, no toll, not counted): 87 readings.
+Naive in-band depth over exact depth, 2% band, p99 over 4,053 readings: 1.5746.
+<!-- report:end backtest -->
+
+Two backtest questions are open, because daily readings cannot answer them: the toll collected under routing bounds (volume has no direction and the book is read once a day), and the share paid to liquidity present at the open (positions are not recorded block by block).
+
+## Claims Ledger
+
+Each claim has a property, a commit-pinned permalink to its test, and the command that reruns it. `make report` generates this table from [docs/claims.json](docs/claims.json) and fails if a test is missing or its status does not fit its engine.
+
+<!-- report:begin claims -->
+| # | Claim | Property | Status | Evidence | Command |
+|---|---|---|---|---|---|
+| 1 | Measured depth equals the input the PoolManager itself charges to swap to the band edge, at zero tolerance. | M-01 | fuzzed | [`testDiff_M01_meterEqualsPoolSwap_ask`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/diff/MeterVsPool.t.sol#L57) | `make diff` |
+| 2 | Both band edges bracket the open price: proved by Halmos on low, mid and high price ranges, and fuzzed over the whole domain. | M-06 | proved | [`check_M06_edgesBracketPrice_mid`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/symbolic/BandSymbolic.t.sol#L81) | `make halmos` |
+| 3 | The rate is zero at or above the threshold and follows the ramp below it: proved by Halmos for every config in the SPEC 2.1 ranges on 16-bit depths, and fuzzed over the whole domain. | R-01 | proved | [`check_R01_zeroAtOrAboveThreshold`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/symbolic/RateSymbolic.t.sol#L41) | `make halmos` |
+| 4 | An aged withdrawal does not switch the surcharge on: the rate is unchanged at the next open, before decay. | R-04 | fuzzed | [`invariant_R04_withdrawalNeverRaisesRate`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/invariant/LowtideInvariants.t.sol#L193) | `make invariant` |
+| 5 | Adding and removing liquidity, even in one block, cannot erase withheld depth. | R-05 | unit | [`test_R05_flashAddKeepsWithheld`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/unit/Exit.t.sol#L152) | `forge test --match-test test_R05_flashAddKeepsWithheld` |
+| 6 | Only a side whose depth is short of its target pays a surcharge. | C-01 | fuzzed | [`invariant_C01_onlyShortSidePays`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/invariant/LowtideInvariants.t.sol#L41) | `make invariant` |
+| 7 | Per currency, collected equals claimed plus owed plus pending plus open plus dust, with the dust bounded. | D-01 | fuzzed | [`invariant_D01_conservation`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/invariant/LowtideInvariants.t.sol#L92) | `make invariant` |
+| 8 | The hook's claims always cover what it owes. | D-02 | fuzzed | [`property_D02_solvency`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/recon/Properties.sol#L120) | `make recon` |
+| 9 | Liquidity added and removed within one block earns nothing. | D-03 | fuzzed | [`invariant_D03_presentAtOpen`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/invariant/LowtideInvariants.t.sol#L120) | `make invariant` |
+| 10 | Every position's earnings equal a brute-force reference over entries and segments. | D-05 | fuzzed | [`invariant_D05_matchesOracle`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/invariant/LowtideInvariants.t.sol#L126) | `make invariant` |
+| 11 | Spoofing never profits: a spoofer's saving never exceeds what its exit pays back, within one base unit of rounding per swap and per block. | X-02 | fuzzed | [`invariant_X02_spoofNeverProfits`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/invariant/LowtideInvariants.t.sol#L154) | `make invariant` |
+| 12 | Removing liquidity older than k blocks never pays a refund or a forfeit. | X-03 | fuzzed | [`invariant_X03_agedExitsFree`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/invariant/LowtideInvariants.t.sol#L142) | `make invariant` |
+| 13 | Every receipt field only grows. | E-01 | fuzzed | [`invariant_E01_receiptsMonotone`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/invariant/LowtideInvariants.t.sol#L175) | `make invariant` |
+| 14 | ReceiptGatedIncentives pays the formula on a clean window and nothing on a window with a refund, forfeit, shortfall withdrawal or young exit. | E-04 | unit | [`test_E04_gatedByReceipt`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/unit/Incentives.t.sol#L76) | `forge test --match-test test_E04_gatedByReceipt` |
+| 15 | On a fork of Unichain Sepolia with the real v4 contracts, the demo's incentive step pays LP A and pays LP B nothing. | E-04 | demo | [`test_E04_demoIncentivesGated`](https://github.com/jmakwana0x1/LowTide/blob/a8f8a22f248277174811582ae6bbf2eb131dada0/test/fork/UnichainSepolia.t.sol#L133) | `forge test --match-path test/fork/UnichainSepolia.t.sol` |
+| 16 | The mutation score on src/ meets the target. | G-02 | open | none yet | `make mutate` |
+
+Permalinks are pinned to commit `a8f8a22`. Statuses: proved (Halmos), fuzzed (invariant, fuzz, differential or Chimera), unit, demo (fork test of the live demo), open (not backed yet). Every property is defined in [docs/PROPERTIES.md](docs/PROPERTIES.md).
+<!-- report:end claims -->
 
 ## Where to look in the code
 
@@ -128,79 +327,21 @@ The diagram, in words: `LowtideHook` is the only contract that holds state or fu
 | Receipt interface | [src/interfaces/IDepthReceipt.sol](src/interfaces/IDepthReceipt.sol) | 9 |
 | Reference consumer | [src/periphery/ReceiptGatedIncentives.sol](src/periphery/ReceiptGatedIncentives.sol) | 10 |
 
-## How it is tested
-
-Every rule in the spec has a numbered property in [docs/PROPERTIES.md](docs/PROPERTIES.md), and every test is named after the property it checks: `invariant_D01_conservation`, `test_X02_...`, `testDiff_M01_meterEqualsPoolSwap`. A reviewer can go from a sentence in the spec to its property, and from there to the test that checks it. When a property has more than one engine, each engine checks it independently.
-
-```mermaid
-flowchart LR
-    S[SPEC.md: normative rules] --> P[PROPERTIES.md: numbered properties]
-    P --> U[Unit and fuzz]
-    P --> I[Stateful invariants]
-    P --> X[Differential vs Python reference]
-    P --> H[Halmos symbolic]
-    P --> CH[Chimera on Echidna and Medusa]
-    P --> MU[Mutation]
-    U & I & X & H & CH & MU --> CI[CI on every push]
-```
-
-The diagram, in words: the spec is the source of truth. Each rule becomes a numbered property, and each property is checked by one or more engines. CI runs every engine on every push.
-
-### Property families
-
-| Family | What it guards | Example properties |
-|---|---|---|
-| M: the meter | Measured depth equals what the PoolManager would actually charge, at zero tolerance | M-01 meter equals a real pool swap; M-04 contributions never exceed depth; M-08 decline, never guess |
-| R: pricing | The rate is a function of priced depth, set at the open | R-03 the rate a swap pays never falls within a block; R-04 aged withdrawals never raise it; R-07 the open is the first call; R-08 re-adds never double count |
-| C: collection | Swappers pay exactly the fee, only on the short side | C-01 only the short side pays; C-02 exact amounts; C-05 the hook never blocks a swap the bare pool accepts, except an exact-input swap stopped by its price limit on a short side (SPEC 14.10) |
-| D: distribution | Every token is accounted for and paid to the right position | D-01 conservation; D-02 solvency; D-03 JIT earns zero; D-05 earnings equal a brute-force oracle |
-| X: exit pricing | Young exits pay back the discount they created; spoofing never profits | X-02 spoofing never profits, within rounding; X-03 aged exits are free; X-06 split spoofs pay jointly |
-| E: receipts | Receipts only grow and a consumer can price against them | E-01 monotone; E-02 supplied depth equals the reference; E-04 incentives gated by the receipt |
-| S: safety | Permissions, identity, reentrancy, rounding direction | S-02 only `createPool` initializes; S-03 only the owner claims; S-04 every rounding site at its boundary |
-| G: budgets | Gas and mutation budgets are published and enforced | G-01 every gas path has a snapshot; G-02 mutation score target |
-
-### Engines
-
-| Engine | What it does here | Command |
-|---|---|---|
-| Foundry unit and fuzz | Real PoolManager and PositionManager, named books, expected values from `reference/` or SPEC Appendix B | `forge test` |
-| Foundry invariants | Three handlers (meter, open, and the main one); the main handler runs honest LPs, JIT, spoofers (single and split), aged withdrawers, swappers and keepers, checked against a brute-force ledger oracle | `make invariant`, deep: `FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**'` |
-| Differential | The meter, contributions, ghost walk, refunds and ledger against independent Python references through `vm.ffi`; the references share no code with `src/` | `make diff` |
-| Halmos | Symbolic checks on the pure libraries: band edges, contributions, the rate threshold and fee rounding. Decay (R-06) and rate monotonicity (R-02) exceeded the solver budget and are fuzzed over the whole domain until P6 lands them. | `make halmos` |
-| Chimera on Echidna and Medusa | The same C, D, X and E invariants under two more fuzzers (lands in P6) | `make echidna`, `make medusa` |
-| Mutation | Not measured (G-02 open): one via-IR rebuild per mutant does not fit CI limits; the next step is sampling mutants per file ([docs/MUTATION.md](docs/MUTATION.md)) | `make mutate` |
-| Static analysis | Slither, pinned; findings triaged in [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md), which names the commit it was run on | `make static` |
-| Gas | Snapshots per path: first call of a block, later swaps, young removal at `k`, settlement, the pointer | `make gas`, `make gas-check` |
-
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs format, build and tests, gas snapshots, differential, symbolic, static analysis, deep invariants, and Echidna and Medusa on every push. Mutation testing runs by hand (see below). The harness is described in [docs/TESTING.md](docs/TESTING.md).
-
-<!-- report:begin tests -->
-| Engine | Test functions | Command |
-|---|---|---|
-| Foundry unit | 144 | `forge test` |
-| Chimera (Echidna, Medusa, Foundry) | 21 | `make fuzz-all` |
-| Halmos | 10 | `make halmos-all` |
-| Halmos (deferred, not gating) | 7 | `make halmos-deferred CHECK=...` (by hand) |
-| Foundry invariants | 40 | `make invariant` |
-| Foundry fuzz | 26 | `forge test` |
-| Differential (Python reference) | 10 | `make diff` |
-
-Counted from the test sources by name prefix (`test_`, `testFuzz_`, `invariant_`, `check_`, `property_`, `testDiff_`). CI runs every other engine on every push; the deferred Halmos checks run by hand, and docs/PROPERTIES.md records each result. Mutation testing is not measured (G-02 open, [docs/MUTATION.md](docs/MUTATION.md)).
-<!-- report:end tests -->
-
 ## Verify it yourself
 
 ```bash
 git clone https://github.com/jmakwana0x1/LowTide.git && cd LowTide
 make bootstrap                 # pinned dependencies and tools
-forge build --sizes            # the hook stays under EIP-170
-forge test                     # unit, fuzz and short invariants
+make build                     # the hook stays under EIP-170
+forge test --no-match-path 'test/{diff,fork,recon}/**'       # unit, fuzz and short invariants
+FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**' # deep invariants
+make recon                     # the Chimera properties under Foundry
 make diff                      # differential against the Python references
-make halmos                    # symbolic checks
-FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**'   # deep invariants
+make halmos-all                # symbolic checks
+forge test --match-path test/fork/UnichainSepolia.t.sol        # the demo on a fork of Unichain Sepolia
+make backtest                  # the shortfall backtest
 make gas-check                 # no gas regressions against snapshots/
-python3 -I reference/spec_examples.py                             # SPEC Appendix B, printed
-python3 -I reference/test_spec_examples.py                        # unit tests of the reference formulas
+make report                    # regenerate every table in this README
 ```
 
 To find the test for any rule, take its property ID from [docs/PROPERTIES.md](docs/PROPERTIES.md) and search for it without the dash, for example `grep -rn "D01" test/`.
@@ -224,6 +365,7 @@ Full table and reasons: [SPEC 11](docs/SPEC.md).
 
 - **Threat model.** [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) lists each attack considered. Examples: same-block and cross-block depth spoofs, manufactured scarcity, withheld-depth churn, JIT capture, forfeit evasion, rounding drains, tick flooding, callback spoofing, identity through `hookData`, and split or moved-in spoofs. Each one names the mitigation, the properties that test it, and what risk remains.
 - **Static analysis.** Slither results are triaged in [docs/STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md), as of the commit it names. CI fails on any medium finding not listed there.
+- **What is not proven.** Mutation testing is not measured, because one via-IR rebuild per mutant does not fit CI limits (G-02, [docs/MUTATION.md](docs/MUTATION.md)). Seven Halmos checks and `LedgerModel` time out or run out of memory without a counterexample; each property names the fuzz or invariant test that carries it ([docs/PROPERTIES.md](docs/PROPERTIES.md)). M-01's mainnet fork engine was dropped; the meter is checked by unit, fuzz and differential tests.
 - **Known limitations.** Each is stated in [SPEC 14](docs/SPEC.md), unless another section is named. They include the following.
   - The young pointer can lag after a very large price move or a dense tick flood (SPEC 8.3). When it lags, young depth is overstated, the safe direction.
   - A position NFT sold while young carries its seller's claimed earnings.
@@ -231,9 +373,9 @@ Full table and reasons: [SPEC 11](docs/SPEC.md).
   - A dust swap on a short side creates an entry, which sets the pace at which an incentive budget is spent.
 - **Rounding.** Every rounding site follows one table ([SPEC 13](docs/SPEC.md)) and carries a comment naming its direction and row. Each direction is chosen so that no position is ever over-credited and the hook stays solvent (D-01, D-02). Where a site favors takers or removers, SPEC 13 bounds the effect below one pip or one base unit.
 
-## Gas, test counts and the Claims Ledger
+## Gas
 
-These numbers are generated, never typed. `make report` fills the sections below from `snapshots/` and the test results (P8). Each claim in the ledger gets a property ID, a commit-pinned permalink and a command that reproduces it.
+Measured by `make gas`; `make report` copies the snapshot into this table.
 
 <!-- report:begin gas -->
 | Group | Path | Gas |
@@ -264,41 +406,6 @@ These numbers are generated, never typed. `make report` fills the sections below
 Measured by `make gas` with `vm.startSnapshotGas` around exactly the call named, so router and pool costs outside the measured call are excluded. Regenerate with `make gas && make report`.
 <!-- report:end gas -->
 
-<!-- report:begin claims -->
-| # | Claim | Property | Status | Evidence | Command |
-|---|---|---|---|---|---|
-| 1 | Measured depth equals the input the PoolManager itself charges to swap to the band edge, at zero tolerance. | M-01 | fuzzed | [`testDiff_M01_meterEqualsPoolSwap_ask`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/diff/MeterVsPool.t.sol#L57) | `make diff` |
-| 2 | Both band edges bracket the open price: proved by Halmos on low, mid and high price ranges, and fuzzed over the whole domain. | M-06 | proved | [`check_M06_edgesBracketPrice_mid`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/symbolic/BandSymbolic.t.sol#L81) | `make halmos` |
-| 3 | The rate is zero at or above the threshold and follows the ramp below it: proved by Halmos for every config in the SPEC 2.1 ranges on 16-bit depths, and fuzzed over the whole domain. | R-01 | proved | [`check_R01_zeroAtOrAboveThreshold`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/symbolic/RateSymbolic.t.sol#L41) | `make halmos` |
-| 4 | An aged withdrawal does not switch the surcharge on: the rate is unchanged at the next open, before decay. | R-04 | fuzzed | [`invariant_R04_withdrawalNeverRaisesRate`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L193) | `make invariant` |
-| 5 | Adding and removing liquidity, even in one block, cannot erase withheld depth. | R-05 | unit | [`test_R05_flashAddKeepsWithheld`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/unit/Exit.t.sol#L152) | `forge test --match-test test_R05_flashAddKeepsWithheld` |
-| 6 | Only a side whose depth is short of its target pays a surcharge. | C-01 | fuzzed | [`invariant_C01_onlyShortSidePays`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L41) | `make invariant` |
-| 7 | Per currency, collected equals claimed plus owed plus pending plus open plus dust, with the dust bounded. | D-01 | fuzzed | [`invariant_D01_conservation`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L92) | `make invariant` |
-| 8 | The hook's claims always cover what it owes. | D-02 | fuzzed | [`property_D02_solvency`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/recon/Properties.sol#L120) | `make recon` |
-| 9 | Liquidity added and removed within one block earns nothing. | D-03 | fuzzed | [`invariant_D03_presentAtOpen`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L120) | `make invariant` |
-| 10 | Every position's earnings equal a brute-force reference over entries and segments. | D-05 | fuzzed | [`invariant_D05_matchesOracle`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L126) | `make invariant` |
-| 11 | Spoofing never profits: a spoofer's saving never exceeds what its exit pays back, within one base unit of rounding per swap and per block. | X-02 | fuzzed | [`invariant_X02_spoofNeverProfits`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L154) | `make invariant` |
-| 12 | Removing liquidity older than k blocks never pays a refund or a forfeit. | X-03 | fuzzed | [`invariant_X03_agedExitsFree`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L142) | `make invariant` |
-| 13 | Every receipt field only grows. | E-01 | fuzzed | [`invariant_E01_receiptsMonotone`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L175) | `make invariant` |
-| 14 | ReceiptGatedIncentives pays the formula on a clean window and nothing on a window with a refund, forfeit, shortfall withdrawal or young exit. | E-04 | unit | [`test_E04_gatedByReceipt`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/unit/Incentives.t.sol#L76) | `forge test --match-test test_E04_gatedByReceipt` |
-| 15 | On a fork of Unichain Sepolia with the real v4 contracts, the demo's incentive step pays LP A and pays LP B nothing. | E-04 | demo | [`test_E04_demoIncentivesGated`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/fork/UnichainSepolia.t.sol#L133) | `forge test --match-path test/fork/UnichainSepolia.t.sol` |
-| 16 | The mutation score on src/ meets the target. | G-02 | open | none yet | `make mutate` |
-
-Permalinks are pinned to commit `2813061`. Statuses: proved (Halmos), fuzzed (invariant, fuzz, differential or Chimera), unit, demo (fork test of the live demo), open (not backed yet). Every property is defined in [docs/PROPERTIES.md](docs/PROPERTIES.md).
-<!-- report:end claims -->
-
-<!-- report:begin deployments -->
-| Contract | Address (Unichain Sepolia, 1301) |
-|---|---|
-| LowtideHook | [`0xad03942a0FEdC9aAF2C38C5c637964983e4c6Fcd`](https://sepolia.uniscan.xyz/address/0xad03942a0FEdC9aAF2C38C5c637964983e4c6Fcd) |
-| ReceiptGatedIncentives | [`0x924525783Fb93044Eb469f8c3F39a65E72267230`](https://sepolia.uniscan.xyz/address/0x924525783Fb93044Eb469f8c3F39a65E72267230) |
-| Demo token 0 | [`0x0A62804a18ea1FB47741D79407D73FC30D9Ff2a1`](https://sepolia.uniscan.xyz/address/0x0A62804a18ea1FB47741D79407D73FC30D9Ff2a1) |
-| Demo token 1 | [`0xbCa125361A9725DE2bAdb22C1aa77062A621F2f7`](https://sepolia.uniscan.xyz/address/0xbCa125361A9725DE2bAdb22C1aa77062A621F2f7) |
-| Demo router | [`0xB72316acd42B0bd2CA7DB9a3Fd1C45E632dC704b`](https://sepolia.uniscan.xyz/address/0xB72316acd42B0bd2CA7DB9a3Fd1C45E632dC704b) |
-
-Demo pool id: `0xd9fd204ff924fbe01c23c974e84b85204b321fd43478fbfb27870c88a136134e`. Every demo transaction is in `broadcast/Demo.s.sol/1301/`.
-<!-- report:end deployments -->
-
 ## Documents
 
 | Document | What it holds |
@@ -311,6 +418,8 @@ Demo pool id: `0xd9fd204ff924fbe01c23c974e84b85204b321fd43478fbfb27870c88a136134
 | [DECISIONS.md](docs/DECISIONS.md) | Architecture decision records. |
 | [STATIC_ANALYSIS.md](docs/STATIC_ANALYSIS.md) | Slither triage. |
 | [PRIOR_ART.md](docs/PRIOR_ART.md) | What exists already and what is new here. |
+| [MUTATION.md](docs/MUTATION.md) | Why the mutation score is not measured, with the two finished reports. |
+| [claims.json](docs/claims.json) | The source of the Claims Ledger above. |
 | [PHASES.md](docs/PHASES.md) | The build plan and the gate each phase passed. |
 
 ## How this was built
