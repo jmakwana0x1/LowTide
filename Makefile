@@ -22,7 +22,7 @@ DEMO_STEP ?= 1
 MUTATION_REPORT ?= reports/mutation.json
 
 .PHONY: help bootstrap build fmt test test-fast ci invariant diff halmos halmos-deferred halmos-ledger halmos-all echidna medusa \
-        fuzz-all recon mutate coverage gas gas-check static report gate deploy-sepolia create-pool-sepolia demo-sepolia backtest
+        fuzz-all recon mutate coverage gas gas-check static report gate deploy-sepolia create-pool-sepolia demo-sepolia sepolia-all backtest
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -102,6 +102,9 @@ deploy-sepolia: ## HUMAN ONLY: deploy to Unichain Sepolia
 
 create-pool-sepolia: ## HUMAN ONLY: demo tokens, demo router, demo pool and incentive program, after deploy-sepolia
 	forge script script/CreatePool.s.sol --rpc-url unichain_sepolia --sender $(DEPLOYER) --broadcast --verify
+
+sepolia-all: ## Deploy, create the pool and run all six demo steps on Unichain Sepolia, waiting where the demo waits
+	script/demo-all.sh
 
 demo-sepolia: ## HUMAN ONLY: one demo step on Unichain Sepolia: make demo-sepolia DEMO_STEP=1 (1 to 6, in order)
 	# Forge estimates each transaction against the latest block, already opened; on chain each lands in a new block and
