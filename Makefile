@@ -8,9 +8,9 @@ export PATH := $(HOME)/.foundry/bin:$(HOME)/.local/bin:$(PATH)
 HALMOS_VERSION ?= 0.3.3
 # forge --mutate takes files, not directories.
 SRC_MUTATE ?= $(wildcard src/libraries/*.sol) src/LowtideHook.sol
-# Parallel mutant builds. Each one is a via-IR compile: with every core (0) a CI runner ran out of memory and was
-# killed (exit 143), so CI uses 2 per runner and splits the files across runners. On a 4 GB machine set 1.
-MUTATION_JOBS ?= 2
+# Parallel mutant builds. Each one is a via-IR build of the whole test project: with every core, and then with 2, a
+# CI runner ran out of memory and was shut down (exit 143), so builds run one at a time and CI splits the files.
+MUTATION_JOBS ?= 1
 # Deployable contracts whose sizes the build checks against EIP-170 and EIP-3860.
 SRC_SIZES ?= $(wildcard src/*.sol src/*/*.sol)
 # Where `make mutate` writes its report; CI names one per mutated file.
@@ -68,9 +68,9 @@ medusa: ## Chimera properties on Medusa
 
 fuzz-all: invariant recon echidna medusa ## Every stateful engine on the same properties
 
-mutate: ## Native mutation testing under the shallow-invariant profile; writes reports/mutation.json
+mutate: ## Native mutation testing against the unit and fuzz suites; writes $(MUTATION_REPORT)
 	mkdir -p reports
-	FOUNDRY_PROFILE=mutation forge test --no-match-path 'test/{diff,fork,recon}/**' --mutate $(SRC_MUTATE) --mutation-jobs $(MUTATION_JOBS) --json > $(MUTATION_REPORT)
+	FOUNDRY_PROFILE=mutation forge test --no-match-path 'test/{diff,fork,recon,invariant,gas,symbolic}/**' --mutate $(SRC_MUTATE) --mutation-jobs $(MUTATION_JOBS) --json > $(MUTATION_REPORT)
 
 coverage: ## Line and branch coverage
 	forge coverage --report lcov --report summary

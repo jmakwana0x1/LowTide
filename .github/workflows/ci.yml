@@ -140,8 +140,9 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    # One runner per mutated file, two mutant builds at a time: with every core on one runner the via-IR builds ran
-    # out of memory and the runner killed the job (exit 143, run 46815019322).
+    # One runner per mutated file, one mutant build at a time: with every core, and then with two builds, the via-IR
+    # builds ran out of memory and the runner was shut down (exit 143, runs 46815019322 and 46824483301). Each mutant
+    # reruns the unit and fuzz suites; the invariant engines run in their own jobs.
     strategy:
       fail-fast: false
       matrix:
@@ -156,7 +157,7 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
         with: { version: "${{ env.FOUNDRY_VERSION }}" }
       - run: >-
-          make mutate MUTATION_JOBS=2
+          make mutate MUTATION_JOBS=1
           SRC_MUTATE=${{ matrix.path || format('src/libraries/{0}.sol', matrix.file) }}
           MUTATION_REPORT=reports/mutation-${{ matrix.file }}.json
       - uses: actions/upload-artifact@v4

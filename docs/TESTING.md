@@ -114,10 +114,10 @@ Every path in ARCHITECTURE 5 is a test in `test/gas/` using `vm.startSnapshotGas
 ### 4.8 Mutation
 
 ```
-forge test --mutate src/libraries/ src/LowtideHook.sol --mutation-jobs 0 --json > reports/mutation.json
+make mutate SRC_MUTATE=src/libraries/Withheld.sol MUTATION_REPORT=reports/mutation-Withheld.json   # one file
 ```
 
-Target: at least 85% of mutants killed across `src/`. Every survivor is listed in `docs/MUTATION.md` with one of: killed by a new test, equivalent mutant (with the reason), or accepted gap (with the reason). If the native tool misbehaves, `reference/tools/mutate_solidity.py` (ported from KEEL) is the fallback.
+CI runs one job per file in `src/libraries/` and `src/LowtideHook.sol`, one via-IR mutant build at a time (two at a time ran a runner out of memory), each mutant against the unit and fuzz suites. Target: at least 85% of mutants killed across `src/`. Every survivor is listed in `docs/MUTATION.md` with one of: killed by a new test, equivalent mutant (with the reason), or accepted gap (with the reason). If the native tool misbehaves, `reference/tools/mutate_solidity.py` (ported from KEEL) is the fallback.
 
 ### 4.9 Static analysis and coverage
 
