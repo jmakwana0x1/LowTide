@@ -174,13 +174,13 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 
 ## P6: Hardening (Tue 1 Dec, afternoon; parallel with P7)
 
-**Plan.** Four green steps: 6a static triage and the whole-codebase security review (SPEC 1.1.22 fixes three mediums: adds consume `W`, R-08; the pointer counts words and crossings, X-07; receipts count young exits, E-04); 6b Chimera on Echidna and Medusa; 6c Halmos; 6d mutation and the safe gas items.
+**Plan.** Four green steps: 6a static triage and the whole-codebase security review (SPEC 1.1.22 fixes three mediums: adds consume `W`, R-08; the pointer counts words and crossings, X-07; receipts count young exits, E-04); 6b Chimera on Echidna and Medusa; 6c Halmos; 6d mutation.
 **Progress.**
 - 6a (2a4251c to 0859b4d): Slither gates CI; the security review's three mediums are fixed (SPEC 1.1.22), and the hole the review found in the first fix, a free add-and-remove erasing `W`, is closed by SPEC 1.1.23 (R-05). `ReceiptGatedIncentives` is non-reentrant (SPEC 1.1.24). Aderyn was retired upstream and is removed (ADR-017).
 - 6b (4f4402f, 2d1609c): `test/recon` runs the Foundry handlers' actions and the same properties on Echidna, Medusa and Foundry (`make recon`); the handler uses only cheatcodes all three share. CI sizes `src/` only, since `CryticTester`'s initcode is above EIP-3860 by design.
 - 6c (f63ed83): `LedgerModel` and the deferred Halmos checks run in CI under `make halmos-all`; statuses in PROPERTIES change only from CI results.
 - CI runs every engine on every push (f3cb9ff). Mutation runs one runner per file with one via-IR mutant build at a time against the unit and fuzz suites (3e6709d): with every core, and then with two builds, runners ran out of memory.
-**Non-goals, recorded.** Packing `OpenState` into 4 slots with `uint16` rates, and the ring-active bit in `OpenState.flags`: both change the `openOf` ABI or what `flags` means, which is not worth a spec change this late. M-01's `K` engine (`test/fork/MainnetBooks.t.sol`) is dropped and stays open: it needs an RPC secret in CI; the U, F and X engines carry M-01.
+**Non-goals, recorded.** Packing `OpenState` into 4 slots with `uint16` rates, and the ring-active bit in `OpenState.flags`: both change the `openOf` ABI or what `flags` means, which is not worth a spec change this late. M-01's `K` engine (`test/fork/MainnetBooks.t.sol`) is dropped and stays open: it needs an RPC secret in CI; the U, F and X engines carry M-01. The remaining gas items from the P2, P3 and P4 reviews are deferred: `src/` is frozen so the mutation score and the deployed bytecode cover the code we submit.
 **Goal.** The same properties hold under every engine, the tests kill mutants, and a reviewer finds nothing new.
 **Deliverables.**
 - `test/recon/`: Chimera `Setup`, `BeforeAfter`, `Properties`, `TargetFunctions`, `CryticTester`, `CryticToFoundry`, reusing the Foundry handler logic; `echidna.yaml`; `medusa.json` from `medusa init`.

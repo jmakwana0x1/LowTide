@@ -1,4 +1,4 @@
-ExitGasTest:test_G01_agedRemoval() (gas: 1226748)
+ExitGasTest:test_G01_agedRemoval() (gas: 1226736)
 ExitGasTest:test_G01_expire() (gas: 3948184)
 ExitGasTest:test_G01_firstCallPointerCrossings() (gas: 3104239)
 ExitGasTest:test_G01_youngRemoval() (gas: 2874029)
