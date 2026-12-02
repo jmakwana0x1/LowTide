@@ -174,6 +174,8 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 
 ## P6: Hardening (Tue 1 Dec, afternoon; parallel with P7)
 
+**Status:** done (a8f8a22)
+
 **Plan.** Four green steps: 6a static triage and the whole-codebase security review (SPEC 1.1.22 fixes three mediums: adds consume `W`, R-08; the pointer counts words and crossings, X-07; receipts count young exits, E-04); 6b Chimera on Echidna and Medusa; 6c Halmos; 6d mutation.
 **Progress.**
 - 6a (2a4251c to 0859b4d): Slither gates CI; the security review's three mediums are fixed (SPEC 1.1.22), and the hole the review found in the first fix, a free add-and-remove erasing `W`, is closed by SPEC 1.1.23 (R-05). `ReceiptGatedIncentives` is non-reentrant (SPEC 1.1.24). Aderyn was retired upstream and is removed (ADR-017).
@@ -205,6 +207,8 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 **Commit.** `p6: multi-engine properties, mutation and static triage`.
 
 ## P7: Deployment, demo and backtest (Tue 1 Dec, afternoon to night; parallel with P6)
+
+**Status:** done (a8f8a22)
 
 **Goal.** Everything a judge needs to verify is on chain, scripted, and linked.
 **Deliverables.**
