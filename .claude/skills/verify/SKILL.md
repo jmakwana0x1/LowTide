@@ -7,7 +7,7 @@ allowed-tools: Bash(forge *), Bash(make *), Bash(halmos *), Bash(python3 -I *), 
 Run each step and record pass or fail with the key number from its output. Do not stop at the first failure; run them all, then report.
 
 1. `forge fmt --check`
-2. `forge build --sizes` (note the hook's runtime size against the 24,576-byte limit)
+2. `make build`, which runs `forge build --sizes` on `src/` (note the hook's runtime size against the 24,576-byte limit)
 3. `forge test` (passed, failed, skipped)
 4. `make halmos` if `test/symbolic/` has tests (checks proved, counterexamples)
 5. `make gas-check` if `snapshots/` exists (regressions by path)

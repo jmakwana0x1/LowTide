@@ -20,7 +20,7 @@ If code and spec disagree, the code is wrong until the spec is amended (SPEC 15)
 
 | Task | Command |
 |---|---|
-| Build | `forge build --sizes` |
+| Build | `make build` (sizes for `src/` only) |
 | Fast gate | `make gate` |
 | Default tests | `forge test` |
 | Deep invariants | `FOUNDRY_PROFILE=ci forge test --match-path 'test/invariant/**'` |

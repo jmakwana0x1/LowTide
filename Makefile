@@ -11,6 +11,8 @@ SRC_MUTATE ?= $(wildcard src/libraries/*.sol) src/LowtideHook.sol
 # Parallel mutant builds. Each one is a via-IR compile: with every core (0) a CI runner ran out of memory and was
 # killed (exit 143), so CI uses 2 per runner and splits the files across runners. On a 4 GB machine set 1.
 MUTATION_JOBS ?= 2
+# Deployable contracts whose sizes the build checks against EIP-170 and EIP-3860.
+SRC_SIZES ?= $(wildcard src/*.sol src/*/*.sol)
 # Where `make mutate` writes its report; CI names one per mutated file.
 MUTATION_REPORT ?= reports/mutation.json
 
@@ -26,7 +28,8 @@ bootstrap: ## Install pinned dependencies and tools
 	@echo "Install echidna 2.3.3 and medusa 1.5.1 from their GitHub releases; see docs/TESTING.md"
 
 build: ## Compile with sizes
-	forge build --sizes
+	# Sizes only for deployable contracts: CryticTester deploys the handlers, so its initcode exceeds EIP-3860 by design.
+	forge build --sizes $(SRC_SIZES)
 
 fmt: ## Format and check
 	forge fmt && forge fmt --check
