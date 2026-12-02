@@ -22,7 +22,7 @@ DEMO_STEP ?= 1
 MUTATION_REPORT ?= reports/mutation.json
 
 .PHONY: help bootstrap build fmt test test-fast ci invariant diff halmos halmos-ledger halmos-all echidna medusa \
-        fuzz-all recon mutate coverage gas gas-check static report gate deploy-sepolia demo-sepolia backtest
+        fuzz-all recon mutate coverage gas gas-check static report gate deploy-sepolia create-pool-sepolia demo-sepolia backtest
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -97,8 +97,13 @@ gate: build test-fast ## The fast gate the Stop hook runs
 deploy-sepolia: ## HUMAN ONLY: deploy to Unichain Sepolia
 	forge script script/Deploy.s.sol --rpc-url unichain_sepolia --sender $(DEPLOYER) --broadcast --verify
 
+create-pool-sepolia: ## HUMAN ONLY: demo tokens, demo router, demo pool and incentive program, after deploy-sepolia
+	forge script script/CreatePool.s.sol --rpc-url unichain_sepolia --sender $(DEPLOYER) --broadcast --verify
+
 demo-sepolia: ## HUMAN ONLY: one demo step on Unichain Sepolia: make demo-sepolia DEMO_STEP=1 (1 to 6, in order)
-	DEMO_STEP=$(DEMO_STEP) forge script script/Demo.s.sol --rpc-url unichain_sepolia --sender $(DEPLOYER) --broadcast --slow
+	# Forge estimates each transaction against the latest block, already opened; on chain each lands in a new block and
+	# pays for the hook's open too, so the estimate is raised 5x. Testnet gas makes that cost nothing.
+	DEMO_STEP=$(DEMO_STEP) forge script script/Demo.s.sol --rpc-url unichain_sepolia --sender $(DEPLOYER) --broadcast --slow --gas-estimate-multiplier 500
 
 backtest: ## Corpus replay for the Impact section
 	python3 -I reference/backtest/run.py
