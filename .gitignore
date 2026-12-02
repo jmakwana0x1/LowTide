@@ -18,6 +18,7 @@ __pycache__/
 
 # Tooling
 crytic-export/
+crytic-export-medusa/
 medusa-corpus/
 .DS_Store
 

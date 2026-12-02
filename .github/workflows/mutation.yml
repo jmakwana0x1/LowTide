@@ -1,0 +1,41 @@
+name: mutation
+
+# Mutation testing reruns the unit and fuzz suites once per mutant, one runner per file, for hours.
+# By hand only: one via-IR rebuild per mutant does not fit CI limits until mutants are sampled (docs/MUTATION.md).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FOUNDRY_VERSION: v1.8.3
+
+jobs:
+  mutation:
+    name: mutation testing (${{ matrix.file }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    # One runner per mutated file, one mutant build at a time: with every core, and then with two builds, the via-IR
+    # builds ran out of memory and the runner was shut down (exit 143, runs 46815019322 and 46824483301). Each mutant
+    # reruns the unit and fuzz suites; the invariant engines run in their own jobs.
+    strategy:
+      fail-fast: false
+      matrix:
+        file:
+          [BandEdges, BandMeter, BlockOpen, EntryLog, ExitPricing, GhostBook, PositionLedger, RateCurve, Withheld]
+        include:
+          - file: LowtideHook
+            path: src/LowtideHook.sol
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: "${{ env.FOUNDRY_VERSION }}" }
+      - run: >-
+          make mutate MUTATION_JOBS=1
+          SRC_MUTATE=${{ matrix.path || format('src/libraries/{0}.sol', matrix.file) }}
+          MUTATION_REPORT=reports/mutation-${{ matrix.file }}.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "mutation-${{ matrix.file }}", path: "reports/mutation-${{ matrix.file }}.json" }

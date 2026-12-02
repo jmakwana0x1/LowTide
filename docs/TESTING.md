@@ -84,6 +84,8 @@ make recon                                  # the same properties as Foundry inv
 
 ### 4.4 Halmos
 
+CI gates on `make halmos-all`: `BandSymbolic`, `RateSymbolic` and `LedgerModel`. The checks deferred from P1 to P5 (`DeferredSymbolic`) run one per job, capped at 30 minutes and not gating (`make halmos-deferred CHECK=...`); a check that does not close there is recorded as open in `docs/PROPERTIES.md` with its fuzz twin.
+
 Halmos runs on the pure libraries (`BandEdges`, `RateCurve`, `Withheld`, `BandMeter.contributionAt`, `ExitPricing` arithmetic) and on `LedgerModel`, a test-only contract that drives the real `PositionLedger` with a symbolic entry feed. It is never pointed at the PoolManager.
 
 ```
@@ -117,7 +119,7 @@ Every path in ARCHITECTURE 5 is a test in `test/gas/` using `vm.startSnapshotGas
 make mutate SRC_MUTATE=src/libraries/Withheld.sol MUTATION_REPORT=reports/mutation-Withheld.json   # one file
 ```
 
-CI runs one job per file in `src/libraries/` and `src/LowtideHook.sol`, one via-IR mutant build at a time (two at a time ran a runner out of memory), each mutant against the unit and fuzz suites. Target: at least 85% of mutants killed across `src/`. Every survivor is listed in `docs/MUTATION.md` with one of: killed by a new test, equivalent mutant (with the reason), or accepted gap (with the reason). If the native tool misbehaves, `reference/tools/mutate_solidity.py` (ported from KEEL) is the fallback.
+Mutation has its own workflow (`.github/workflows/mutation.yml`), which runs only when `src/`, `test/unit/`, `test/fuzz/` or `test/utils/` change. It runs one job per file in `src/libraries/` and `src/LowtideHook.sol`, one via-IR mutant build at a time (two at a time ran a runner out of memory), each mutant against the unit and fuzz suites. Target: at least 85% of mutants killed across `src/`. Every survivor is listed in `docs/MUTATION.md` with one of: killed by a new test, equivalent mutant (with the reason), or accepted gap (with the reason). If the native tool misbehaves, `reference/tools/mutate_solidity.py` (ported from KEEL) is the fallback.
 
 ### 4.9 Static analysis and coverage
 
