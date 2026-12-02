@@ -1,0 +1,117 @@
+{
+  "_comment": "Source of the README Claims Ledger. make report checks every test exists, that the status fits the test's engine, and pins a permalink to the commit. Statuses: proved (Halmos), fuzzed (invariant, fuzz, differential, Chimera), unit, demo (fork test of the live demo), open (not backed).",
+  "claims": [
+    {
+      "claim": "Measured depth equals the input the PoolManager itself charges to swap to the band edge, at zero tolerance.",
+      "property": "M-01",
+      "test": "testDiff_M01_meterEqualsPoolSwap_ask",
+      "status": "fuzzed",
+      "command": "make diff"
+    },
+    {
+      "claim": "Both band edges bracket the open price: proved by Halmos on low, mid and high price ranges, and fuzzed over the whole domain.",
+      "property": "M-06",
+      "test": "check_M06_edgesBracketPrice_mid",
+      "status": "proved",
+      "command": "make halmos"
+    },
+    {
+      "claim": "The rate is zero at or above the threshold and follows the ramp below it: proved by Halmos for every config in the SPEC 2.1 ranges on 16-bit depths, and fuzzed over the whole domain.",
+      "property": "R-01",
+      "test": "check_R01_zeroAtOrAboveThreshold",
+      "status": "proved",
+      "command": "make halmos"
+    },
+    {
+      "claim": "An aged withdrawal does not switch the surcharge on: the rate is unchanged at the next open, before decay.",
+      "property": "R-04",
+      "test": "invariant_R04_withdrawalNeverRaisesRate",
+      "status": "fuzzed",
+      "command": "make invariant"
+    },
+    {
+      "claim": "Adding and removing liquidity, even in one block, cannot erase withheld depth.",
+      "property": "R-05",
+      "test": "test_R05_flashAddKeepsWithheld",
+      "status": "unit",
+      "command": "forge test --match-test test_R05_flashAddKeepsWithheld"
+    },
+    {
+      "claim": "Only a side whose depth is short of its target pays a surcharge.",
+      "property": "C-01",
+      "test": "invariant_C01_onlyShortSidePays",
+      "status": "fuzzed",
+      "command": "make invariant"
+    },
+    {
+      "claim": "Per currency, collected equals claimed plus owed plus pending plus open plus dust, with the dust bounded.",
+      "property": "D-01",
+      "test": "invariant_D01_conservation",
+      "status": "fuzzed",
+      "command": "make invariant"
+    },
+    {
+      "claim": "The hook's claims always cover what it owes.",
+      "property": "D-02",
+      "test": "property_D02_solvency",
+      "status": "fuzzed",
+      "command": "make recon"
+    },
+    {
+      "claim": "Liquidity added and removed within one block earns nothing.",
+      "property": "D-03",
+      "test": "invariant_D03_presentAtOpen",
+      "status": "fuzzed",
+      "command": "make invariant"
+    },
+    {
+      "claim": "Every position's earnings equal a brute-force reference over entries and segments.",
+      "property": "D-05",
+      "test": "invariant_D05_matchesOracle",
+      "status": "fuzzed",
+      "command": "make invariant"
+    },
+    {
+      "claim": "Spoofing never profits: a spoofer's saving never exceeds what its exit pays back, within one base unit of rounding per swap and per block.",
+      "property": "X-02",
+      "test": "invariant_X02_spoofNeverProfits",
+      "status": "fuzzed",
+      "command": "make invariant"
+    },
+    {
+      "claim": "Removing liquidity older than k blocks never pays a refund or a forfeit.",
+      "property": "X-03",
+      "test": "invariant_X03_agedExitsFree",
+      "status": "fuzzed",
+      "command": "make invariant"
+    },
+    {
+      "claim": "Every receipt field only grows.",
+      "property": "E-01",
+      "test": "invariant_E01_receiptsMonotone",
+      "status": "fuzzed",
+      "command": "make invariant"
+    },
+    {
+      "claim": "ReceiptGatedIncentives pays the formula on a clean window and nothing on a window with a refund, forfeit, shortfall withdrawal or young exit.",
+      "property": "E-04",
+      "test": "test_E04_gatedByReceipt",
+      "status": "unit",
+      "command": "forge test --match-test test_E04_gatedByReceipt"
+    },
+    {
+      "claim": "On a fork of Unichain Sepolia with the real v4 contracts, the demo's incentive step pays LP A and pays LP B nothing.",
+      "property": "E-04",
+      "test": "test_E04_demoIncentivesGated",
+      "status": "demo",
+      "command": "forge test --match-path test/fork/UnichainSepolia.t.sol"
+    },
+    {
+      "claim": "The mutation score on src/ meets the target.",
+      "property": "G-02",
+      "test": null,
+      "status": "open",
+      "command": "make mutate"
+    }
+  ]
+}
