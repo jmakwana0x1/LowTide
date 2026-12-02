@@ -214,6 +214,7 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 - Dashboard: one static page that draws the depth bar (the central visual) from live Unichain Sepolia state.
 - `reference/backtest/`: corpus replay reporting, per pool, shortfall frequency at plus or minus 2%, surcharge collected under two routing bounds, and the share paid to block-open liquidity.
 **Human steps.** Jay runs `make deploy-sepolia` and `make demo-sepolia`; Claude Code is denied `--broadcast`.
+**Progress.** On branch `p7`: `script/Deploy.s.sol` (simulated against live Unichain Sepolia), `script/CreatePool.s.sol`, `script/Demo.s.sol` and `script/DemoSteps.sol`, rehearsed end to end on an anvil fork; `test/fork/UnichainSepolia.t.sol` asserts each demo step's claim on a fork; `dashboard/index.html` draws the depth bar from live state. `reference/backtest/run.py` reports shortfall frequency and the average toll when short on the 2% band from daily exact book readings of 23 mainnet pools (`reference/backtest/data/`). Two backtest questions are open, because the data cannot answer them: the toll collected under two routing bounds (one reading a day, and volume without direction), and the share paid to liquidity present at the open (positions are not recorded block by block).
 **Gate.** Fork test green; every demo hash resolves on `sepolia.uniscan.xyz`; backtest table regenerates.
 **Commit.** `p7: unichain sepolia deployment, scripted demo, dashboard and backtest`.
 
