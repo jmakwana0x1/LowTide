@@ -34,7 +34,7 @@ COMMANDS = {
     "Foundry invariants": "`make invariant`",
     "Chimera (Echidna, Medusa, Foundry)": "`make fuzz-all`",
     "Halmos": "`make halmos-all`",
-    "Halmos (deferred, not gating)": "`make halmos-deferred CHECK=...`",
+    "Halmos (deferred, not gating)": "`make halmos-deferred CHECK=...` (by hand)",
     "Differential (Python reference)": "`make diff`",
 }
 # Which statuses a test's engine can support.
@@ -100,8 +100,8 @@ def _counts(every: list[tuple[str, str]]) -> tuple[str, dict]:
     rows = [f"| {e} | {counts.get(e, 0)} | {COMMANDS[e]} |" for e in order]
     table = "| Engine | Test functions | Command |\n|---|---|---|\n" + "\n".join(rows)
     note = ("\n\nCounted from the test sources by name prefix (`test_`, `testFuzz_`, `invariant_`, `check_`, "
-            "`property_`, `testDiff_`). CI runs every engine on every push; the deferred Halmos checks run in their own jobs "
-            "and do not gate, and the ones that do not close are open in docs/PROPERTIES.md. Mutation testing is not measured "
+            "`property_`, `testDiff_`). CI runs every other engine on every push; the deferred Halmos checks run by hand, and "
+            "docs/PROPERTIES.md records each result. Mutation testing is not measured "
             "(G-02 open, [docs/MUTATION.md](docs/MUTATION.md)).")
     return table + note, counts
 

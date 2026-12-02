@@ -84,7 +84,7 @@ make recon                                  # the same properties as Foundry inv
 
 ### 4.4 Halmos
 
-CI gates on `make halmos-all`: `BandSymbolic`, `RateSymbolic` and `LedgerModel`. The checks deferred from P1 to P5 (`DeferredSymbolic`) run one per job, capped at 30 minutes and not gating (`make halmos-deferred CHECK=...`); a check that does not close there is recorded as open in `docs/PROPERTIES.md` with its fuzz twin.
+CI gates on `make halmos-all`: `BandSymbolic` and `RateSymbolic`, ten checks that close in about two minutes. The checks deferred from P1 to P5 (`DeferredSymbolic`) and `LedgerModel` time out, exceed 30 minutes or run a runner out of memory without a counterexample, so they run by hand (`.github/workflows/symbolic-deferred.yml`, `make halmos-deferred CHECK=...`, `make halmos-ledger`); `docs/PROPERTIES.md` records each result with the fuzz or invariant test that carries the property.
 
 Halmos runs on the pure libraries (`BandEdges`, `RateCurve`, `Withheld`, `BandMeter.contributionAt`, `ExitPricing` arithmetic) and on `LedgerModel`, a test-only contract that drives the real `PositionLedger` with a symbolic entry feed. It is never pointed at the PoolManager.
 

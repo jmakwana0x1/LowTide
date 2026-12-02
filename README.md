@@ -180,12 +180,12 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs format, build and
 | Foundry unit | 144 | `forge test` |
 | Chimera (Echidna, Medusa, Foundry) | 21 | `make fuzz-all` |
 | Halmos | 10 | `make halmos-all` |
-| Halmos (deferred, not gating) | 7 | `make halmos-deferred CHECK=...` |
+| Halmos (deferred, not gating) | 7 | `make halmos-deferred CHECK=...` (by hand) |
 | Foundry invariants | 40 | `make invariant` |
 | Foundry fuzz | 26 | `forge test` |
 | Differential (Python reference) | 10 | `make diff` |
 
-Counted from the test sources by name prefix (`test_`, `testFuzz_`, `invariant_`, `check_`, `property_`, `testDiff_`). CI runs every engine on every push; the deferred Halmos checks run in their own jobs and do not gate, and the ones that do not close are open in docs/PROPERTIES.md. Mutation testing is not measured (G-02 open, [docs/MUTATION.md](docs/MUTATION.md)).
+Counted from the test sources by name prefix (`test_`, `testFuzz_`, `invariant_`, `check_`, `property_`, `testDiff_`). CI runs every other engine on every push; the deferred Halmos checks run by hand, and docs/PROPERTIES.md records each result. Mutation testing is not measured (G-02 open, [docs/MUTATION.md](docs/MUTATION.md)).
 <!-- report:end tests -->
 
 ## Verify it yourself
@@ -267,28 +267,36 @@ Measured by `make gas` with `vm.startSnapshotGas` around exactly the call named,
 <!-- report:begin claims -->
 | # | Claim | Property | Status | Evidence | Command |
 |---|---|---|---|---|---|
-| 1 | Measured depth equals the input the PoolManager itself charges to swap to the band edge, at zero tolerance. | M-01 | fuzzed | [`testDiff_M01_meterEqualsPoolSwap_ask`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/diff/MeterVsPool.t.sol#L57) | `make diff` |
-| 2 | Both band edges bracket the open price: proved by Halmos on low, mid and high price ranges, and fuzzed over the whole domain. | M-06 | proved | [`check_M06_edgesBracketPrice_mid`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/symbolic/BandSymbolic.t.sol#L81) | `make halmos` |
-| 3 | The rate is zero at or above the threshold and follows the ramp below it: proved by Halmos for every config in the SPEC 2.1 ranges on 16-bit depths, and fuzzed over the whole domain. | R-01 | proved | [`check_R01_zeroAtOrAboveThreshold`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/symbolic/RateSymbolic.t.sol#L41) | `make halmos` |
-| 4 | An aged withdrawal does not switch the surcharge on: the rate is unchanged at the next open, before decay. | R-04 | fuzzed | [`invariant_R04_withdrawalNeverRaisesRate`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L193) | `make invariant` |
-| 5 | Adding and removing liquidity, even in one block, cannot erase withheld depth. | R-05 | unit | [`test_R05_flashAddKeepsWithheld`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/unit/Exit.t.sol#L152) | `forge test --match-test test_R05_flashAddKeepsWithheld` |
-| 6 | Only a side whose depth is short of its target pays a surcharge. | C-01 | fuzzed | [`invariant_C01_onlyShortSidePays`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L41) | `make invariant` |
-| 7 | Per currency, collected equals claimed plus owed plus pending plus open plus dust, with the dust bounded. | D-01 | fuzzed | [`invariant_D01_conservation`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L92) | `make invariant` |
-| 8 | The hook's claims always cover what it owes. | D-02 | fuzzed | [`property_D02_solvency`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/recon/Properties.sol#L120) | `make recon` |
-| 9 | Liquidity added and removed within one block earns nothing. | D-03 | fuzzed | [`invariant_D03_presentAtOpen`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L120) | `make invariant` |
-| 10 | Every position's earnings equal a brute-force reference over entries and segments. | D-05 | fuzzed | [`invariant_D05_matchesOracle`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L126) | `make invariant` |
-| 11 | Spoofing never profits: a spoofer's saving never exceeds what its exit pays back, within one base unit of rounding per swap and per block. | X-02 | fuzzed | [`invariant_X02_spoofNeverProfits`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L154) | `make invariant` |
-| 12 | Removing liquidity older than k blocks never pays a refund or a forfeit. | X-03 | fuzzed | [`invariant_X03_agedExitsFree`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L142) | `make invariant` |
-| 13 | Every receipt field only grows. | E-01 | fuzzed | [`invariant_E01_receiptsMonotone`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L175) | `make invariant` |
-| 14 | ReceiptGatedIncentives pays the formula on a clean window and nothing on a window with a refund, forfeit, shortfall withdrawal or young exit. | E-04 | unit | [`test_E04_gatedByReceipt`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/unit/Incentives.t.sol#L76) | `forge test --match-test test_E04_gatedByReceipt` |
-| 15 | On a fork of Unichain Sepolia with the real v4 contracts, the demo's incentive step pays LP A and pays LP B nothing. | E-04 | demo | [`test_E04_demoIncentivesGated`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/fork/UnichainSepolia.t.sol#L133) | `forge test --match-path test/fork/UnichainSepolia.t.sol` |
+| 1 | Measured depth equals the input the PoolManager itself charges to swap to the band edge, at zero tolerance. | M-01 | fuzzed | [`testDiff_M01_meterEqualsPoolSwap_ask`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/diff/MeterVsPool.t.sol#L57) | `make diff` |
+| 2 | Both band edges bracket the open price: proved by Halmos on low, mid and high price ranges, and fuzzed over the whole domain. | M-06 | proved | [`check_M06_edgesBracketPrice_mid`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/symbolic/BandSymbolic.t.sol#L81) | `make halmos` |
+| 3 | The rate is zero at or above the threshold and follows the ramp below it: proved by Halmos for every config in the SPEC 2.1 ranges on 16-bit depths, and fuzzed over the whole domain. | R-01 | proved | [`check_R01_zeroAtOrAboveThreshold`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/symbolic/RateSymbolic.t.sol#L41) | `make halmos` |
+| 4 | An aged withdrawal does not switch the surcharge on: the rate is unchanged at the next open, before decay. | R-04 | fuzzed | [`invariant_R04_withdrawalNeverRaisesRate`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L193) | `make invariant` |
+| 5 | Adding and removing liquidity, even in one block, cannot erase withheld depth. | R-05 | unit | [`test_R05_flashAddKeepsWithheld`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/unit/Exit.t.sol#L152) | `forge test --match-test test_R05_flashAddKeepsWithheld` |
+| 6 | Only a side whose depth is short of its target pays a surcharge. | C-01 | fuzzed | [`invariant_C01_onlyShortSidePays`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L41) | `make invariant` |
+| 7 | Per currency, collected equals claimed plus owed plus pending plus open plus dust, with the dust bounded. | D-01 | fuzzed | [`invariant_D01_conservation`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L92) | `make invariant` |
+| 8 | The hook's claims always cover what it owes. | D-02 | fuzzed | [`property_D02_solvency`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/recon/Properties.sol#L120) | `make recon` |
+| 9 | Liquidity added and removed within one block earns nothing. | D-03 | fuzzed | [`invariant_D03_presentAtOpen`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L120) | `make invariant` |
+| 10 | Every position's earnings equal a brute-force reference over entries and segments. | D-05 | fuzzed | [`invariant_D05_matchesOracle`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L126) | `make invariant` |
+| 11 | Spoofing never profits: a spoofer's saving never exceeds what its exit pays back, within one base unit of rounding per swap and per block. | X-02 | fuzzed | [`invariant_X02_spoofNeverProfits`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L154) | `make invariant` |
+| 12 | Removing liquidity older than k blocks never pays a refund or a forfeit. | X-03 | fuzzed | [`invariant_X03_agedExitsFree`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L142) | `make invariant` |
+| 13 | Every receipt field only grows. | E-01 | fuzzed | [`invariant_E01_receiptsMonotone`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L175) | `make invariant` |
+| 14 | ReceiptGatedIncentives pays the formula on a clean window and nothing on a window with a refund, forfeit, shortfall withdrawal or young exit. | E-04 | unit | [`test_E04_gatedByReceipt`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/unit/Incentives.t.sol#L76) | `forge test --match-test test_E04_gatedByReceipt` |
+| 15 | On a fork of Unichain Sepolia with the real v4 contracts, the demo's incentive step pays LP A and pays LP B nothing. | E-04 | demo | [`test_E04_demoIncentivesGated`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/fork/UnichainSepolia.t.sol#L133) | `forge test --match-path test/fork/UnichainSepolia.t.sol` |
 | 16 | The mutation score on src/ meets the target. | G-02 | open | none yet | `make mutate` |
 
-Permalinks are pinned to commit `7894643`. Statuses: proved (Halmos), fuzzed (invariant, fuzz, differential or Chimera), unit, demo (fork test of the live demo), open (not backed yet). Every property is defined in [docs/PROPERTIES.md](docs/PROPERTIES.md).
+Permalinks are pinned to commit `2813061`. Statuses: proved (Halmos), fuzzed (invariant, fuzz, differential or Chimera), unit, demo (fork test of the live demo), open (not backed yet). Every property is defined in [docs/PROPERTIES.md](docs/PROPERTIES.md).
 <!-- report:end claims -->
 
 <!-- report:begin deployments -->
-Not deployed yet: `make deploy-sepolia` then `make create-pool-sepolia` (P7).
+| Contract | Address (Unichain Sepolia, 1301) |
+|---|---|
+| LowtideHook | [`0xad03942a0FEdC9aAF2C38C5c637964983e4c6Fcd`](https://sepolia.uniscan.xyz/address/0xad03942a0FEdC9aAF2C38C5c637964983e4c6Fcd) |
+| ReceiptGatedIncentives | [`0x924525783Fb93044Eb469f8c3F39a65E72267230`](https://sepolia.uniscan.xyz/address/0x924525783Fb93044Eb469f8c3F39a65E72267230) |
+| Demo token 0 | [`0x0A62804a18ea1FB47741D79407D73FC30D9Ff2a1`](https://sepolia.uniscan.xyz/address/0x0A62804a18ea1FB47741D79407D73FC30D9Ff2a1) |
+| Demo token 1 | [`0xbCa125361A9725DE2bAdb22C1aa77062A621F2f7`](https://sepolia.uniscan.xyz/address/0xbCa125361A9725DE2bAdb22C1aa77062A621F2f7) |
+| Demo router | [`0xB72316acd42B0bd2CA7DB9a3Fd1C45E632dC704b`](https://sepolia.uniscan.xyz/address/0xB72316acd42B0bd2CA7DB9a3Fd1C45E632dC704b) |
+
+Demo pool id: `0xd9fd204ff924fbe01c23c974e84b85204b321fd43478fbfb27870c88a136134e`. Every demo transaction is in `broadcast/Demo.s.sol/1301/`.
 <!-- report:end deployments -->
 
 ## Documents

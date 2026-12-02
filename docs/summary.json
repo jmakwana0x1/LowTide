@@ -1,17 +1,17 @@
 {
-  "commit": "78946432a88d1b2cb808b942da4cd5afad6ffec1",
+  "commit": "28130617a013f3c8a91cf0d81dad6c87361b42c7",
   "chainId": 1301,
   "deployments": {
     "chainId": 1301,
-    "hook": "0x0000000000000000000000000000000000000000",
-    "poolId": "0x0000000000000000000000000000000000000000000000000000000000000000",
-    "token0": "0x0000000000000000000000000000000000000000",
-    "token1": "0x0000000000000000000000000000000000000000",
-    "incentives": "0x0000000000000000000000000000000000000000",
-    "demoRouter": "0x0000000000000000000000000000000000000000",
-    "tokenIdBase": 0,
-    "tokenIdA": 0,
-    "tokenIdB": 0
+    "hook": "0xad03942a0FEdC9aAF2C38C5c637964983e4c6Fcd",
+    "poolId": "0xd9fd204ff924fbe01c23c974e84b85204b321fd43478fbfb27870c88a136134e",
+    "token0": "0x0A62804a18ea1FB47741D79407D73FC30D9Ff2a1",
+    "token1": "0xbCa125361A9725DE2bAdb22C1aa77062A621F2f7",
+    "incentives": "0x924525783Fb93044Eb469f8c3F39a65E72267230",
+    "demoRouter": "0xB72316acd42B0bd2CA7DB9a3Fd1C45E632dC704b",
+    "tokenIdBase": 8149,
+    "tokenIdA": 8150,
+    "tokenIdB": 8151
   },
   "gas": {
     "exit": {
@@ -65,7 +65,7 @@
       "test": "testDiff_M01_meterEqualsPoolSwap_ask",
       "status": "fuzzed",
       "command": "make diff",
-      "evidence": "[`testDiff_M01_meterEqualsPoolSwap_ask`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/diff/MeterVsPool.t.sol#L57)"
+      "evidence": "[`testDiff_M01_meterEqualsPoolSwap_ask`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/diff/MeterVsPool.t.sol#L57)"
     },
     {
       "claim": "Both band edges bracket the open price: proved by Halmos on low, mid and high price ranges, and fuzzed over the whole domain.",
@@ -73,7 +73,7 @@
       "test": "check_M06_edgesBracketPrice_mid",
       "status": "proved",
       "command": "make halmos",
-      "evidence": "[`check_M06_edgesBracketPrice_mid`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/symbolic/BandSymbolic.t.sol#L81)"
+      "evidence": "[`check_M06_edgesBracketPrice_mid`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/symbolic/BandSymbolic.t.sol#L81)"
     },
     {
       "claim": "The rate is zero at or above the threshold and follows the ramp below it: proved by Halmos for every config in the SPEC 2.1 ranges on 16-bit depths, and fuzzed over the whole domain.",
@@ -81,7 +81,7 @@
       "test": "check_R01_zeroAtOrAboveThreshold",
       "status": "proved",
       "command": "make halmos",
-      "evidence": "[`check_R01_zeroAtOrAboveThreshold`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/symbolic/RateSymbolic.t.sol#L41)"
+      "evidence": "[`check_R01_zeroAtOrAboveThreshold`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/symbolic/RateSymbolic.t.sol#L41)"
     },
     {
       "claim": "An aged withdrawal does not switch the surcharge on: the rate is unchanged at the next open, before decay.",
@@ -89,7 +89,7 @@
       "test": "invariant_R04_withdrawalNeverRaisesRate",
       "status": "fuzzed",
       "command": "make invariant",
-      "evidence": "[`invariant_R04_withdrawalNeverRaisesRate`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L193)"
+      "evidence": "[`invariant_R04_withdrawalNeverRaisesRate`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L193)"
     },
     {
       "claim": "Adding and removing liquidity, even in one block, cannot erase withheld depth.",
@@ -97,7 +97,7 @@
       "test": "test_R05_flashAddKeepsWithheld",
       "status": "unit",
       "command": "forge test --match-test test_R05_flashAddKeepsWithheld",
-      "evidence": "[`test_R05_flashAddKeepsWithheld`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/unit/Exit.t.sol#L152)"
+      "evidence": "[`test_R05_flashAddKeepsWithheld`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/unit/Exit.t.sol#L152)"
     },
     {
       "claim": "Only a side whose depth is short of its target pays a surcharge.",
@@ -105,7 +105,7 @@
       "test": "invariant_C01_onlyShortSidePays",
       "status": "fuzzed",
       "command": "make invariant",
-      "evidence": "[`invariant_C01_onlyShortSidePays`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L41)"
+      "evidence": "[`invariant_C01_onlyShortSidePays`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L41)"
     },
     {
       "claim": "Per currency, collected equals claimed plus owed plus pending plus open plus dust, with the dust bounded.",
@@ -113,7 +113,7 @@
       "test": "invariant_D01_conservation",
       "status": "fuzzed",
       "command": "make invariant",
-      "evidence": "[`invariant_D01_conservation`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L92)"
+      "evidence": "[`invariant_D01_conservation`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L92)"
     },
     {
       "claim": "The hook's claims always cover what it owes.",
@@ -121,7 +121,7 @@
       "test": "property_D02_solvency",
       "status": "fuzzed",
       "command": "make recon",
-      "evidence": "[`property_D02_solvency`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/recon/Properties.sol#L120)"
+      "evidence": "[`property_D02_solvency`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/recon/Properties.sol#L120)"
     },
     {
       "claim": "Liquidity added and removed within one block earns nothing.",
@@ -129,7 +129,7 @@
       "test": "invariant_D03_presentAtOpen",
       "status": "fuzzed",
       "command": "make invariant",
-      "evidence": "[`invariant_D03_presentAtOpen`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L120)"
+      "evidence": "[`invariant_D03_presentAtOpen`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L120)"
     },
     {
       "claim": "Every position's earnings equal a brute-force reference over entries and segments.",
@@ -137,7 +137,7 @@
       "test": "invariant_D05_matchesOracle",
       "status": "fuzzed",
       "command": "make invariant",
-      "evidence": "[`invariant_D05_matchesOracle`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L126)"
+      "evidence": "[`invariant_D05_matchesOracle`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L126)"
     },
     {
       "claim": "Spoofing never profits: a spoofer's saving never exceeds what its exit pays back, within one base unit of rounding per swap and per block.",
@@ -145,7 +145,7 @@
       "test": "invariant_X02_spoofNeverProfits",
       "status": "fuzzed",
       "command": "make invariant",
-      "evidence": "[`invariant_X02_spoofNeverProfits`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L154)"
+      "evidence": "[`invariant_X02_spoofNeverProfits`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L154)"
     },
     {
       "claim": "Removing liquidity older than k blocks never pays a refund or a forfeit.",
@@ -153,7 +153,7 @@
       "test": "invariant_X03_agedExitsFree",
       "status": "fuzzed",
       "command": "make invariant",
-      "evidence": "[`invariant_X03_agedExitsFree`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L142)"
+      "evidence": "[`invariant_X03_agedExitsFree`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L142)"
     },
     {
       "claim": "Every receipt field only grows.",
@@ -161,7 +161,7 @@
       "test": "invariant_E01_receiptsMonotone",
       "status": "fuzzed",
       "command": "make invariant",
-      "evidence": "[`invariant_E01_receiptsMonotone`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/invariant/LowtideInvariants.t.sol#L175)"
+      "evidence": "[`invariant_E01_receiptsMonotone`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/invariant/LowtideInvariants.t.sol#L175)"
     },
     {
       "claim": "ReceiptGatedIncentives pays the formula on a clean window and nothing on a window with a refund, forfeit, shortfall withdrawal or young exit.",
@@ -169,7 +169,7 @@
       "test": "test_E04_gatedByReceipt",
       "status": "unit",
       "command": "forge test --match-test test_E04_gatedByReceipt",
-      "evidence": "[`test_E04_gatedByReceipt`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/unit/Incentives.t.sol#L76)"
+      "evidence": "[`test_E04_gatedByReceipt`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/unit/Incentives.t.sol#L76)"
     },
     {
       "claim": "On a fork of Unichain Sepolia with the real v4 contracts, the demo's incentive step pays LP A and pays LP B nothing.",
@@ -177,7 +177,7 @@
       "test": "test_E04_demoIncentivesGated",
       "status": "demo",
       "command": "forge test --match-path test/fork/UnichainSepolia.t.sol",
-      "evidence": "[`test_E04_demoIncentivesGated`](https://github.com/jmakwana0x1/LowTide/blob/78946432a88d1b2cb808b942da4cd5afad6ffec1/test/fork/UnichainSepolia.t.sol#L133)"
+      "evidence": "[`test_E04_demoIncentivesGated`](https://github.com/jmakwana0x1/LowTide/blob/28130617a013f3c8a91cf0d81dad6c87361b42c7/test/fork/UnichainSepolia.t.sol#L133)"
     },
     {
       "claim": "The mutation score on src/ meets the target.",

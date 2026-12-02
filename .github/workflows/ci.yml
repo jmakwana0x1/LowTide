@@ -73,40 +73,6 @@ jobs:
       - if: hashFiles('test/symbolic/**') != ''
         run: make halmos-all
 
-  halmos-deferred:
-    name: halmos deferred (${{ matrix.check }})
-    runs-on: ubuntu-latest
-    # Each check deferred from P1 to P5, and LedgerModel, runs alone, capped at 30 minutes; one that cannot close is
-    # recorded as open with its fuzz or invariant twin (P6 card). Run together in one job they never returned a result and the runner was shut down
-    # (runs 46832654723 and 46846284545), so they do not gate the build.
-    timeout-minutes: 30
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        check:
-          - check_R02_rateMonotone
-          - check_R02_rateBounded
-          - check_R06_decayBounded
-          - check_C02_feeExactInRoundsUp
-          - check_X01_refundNonNegative
-          - check_X06_sharesSumAtLeastJ
-          - check_M03_stepBoundCoversBand
-          - ledger
-    steps:
-      - uses: actions/checkout@v4
-        with: { submodules: recursive }
-      - uses: actions/setup-python@v5
-        with: { python-version: "${{ env.PYTHON_VERSION }}" }
-      - uses: foundry-rs/foundry-toolchain@v1
-        with: { version: "${{ env.FOUNDRY_VERSION }}" }
-      - run: pip install "halmos==${{ env.HALMOS_VERSION }}"
-      - if: matrix.check != 'ledger'
-        run: make halmos-deferred CHECK=${{ matrix.check }}
-      # LedgerModel's two invariants timed out at a 300 s query budget (run 46878954291), so they do not gate either.
-      - if: matrix.check == 'ledger'
-        run: make halmos-ledger
-
   static:
     name: static analysis
     runs-on: ubuntu-latest
