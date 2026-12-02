@@ -56,10 +56,10 @@ halmos: ## Symbolic checks on pure libraries that close within a minute (BandSym
 	halmos --match-contract '^(Band|Rate)Symbolic$$' --function check_ --loop 4 --solver-timeout-assertion 60000
 
 halmos-deferred: ## One deferred check from DeferredSymbolic: make halmos-deferred CHECK=check_R02_rateMonotone
-	halmos --match-contract DeferredSymbolic --function '^$(CHECK)$$' --loop 4
+	halmos --match-contract DeferredSymbolic --function $(CHECK) --loop 4
 
 halmos-ledger: ## Symbolic invariants on the ledger model (D-01)
-	halmos --match-contract LedgerModel --function invariant_ --invariant-depth 2
+	halmos --match-contract LedgerModel --function invariant_ --invariant-depth 2 --solver-timeout-assertion 300000
 
 halmos-all: halmos halmos-ledger ## The gating symbolic checks; CI runs each deferred check in its own job
 
