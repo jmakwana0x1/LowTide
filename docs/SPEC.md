@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.23, 2026-12-02. Status: normative.
+Version 1.1.24, 2026-12-02. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -275,7 +275,7 @@ A sponsor (an issuer or a DAO incentive program) deploys the contract for one po
 
 `floor(ratePerBidDepth * dSuppliedBid / 1e18) + floor(ratePerAskDepth * dSuppliedAsk / 1e18)`
 
-over the receipt's deltas since the snapshot, each side saturating at the remaining budget before the sum is capped by it, and pays zero if the window shows any refund, any forfeit, any withdrawal during a shortfall, or any young exit (`youngExits`), even one whose forfeit floored to zero. Each claim takes a new snapshot, so windows chain. `fund` credits the budget with what the contract actually received. `windowBlocks` is at most `2^32` and each rate at most `2^128`; supplied depth deltas are below `2^128`, so no payout product overflows and the per-side saturation is a plain minimum. Its errors are named for the broken rule: `NotPositionOwner`, `PositionNotSettled`, `PositionYoung`, `NoWindow` (no window registered), `WindowOpen(endBlock)`, `WindowTooLong` and `RateTooHigh`. It reads LOWTIDE only through `IDepthReceipt`. Its purpose is to prove the receipt is a primitive another contract can price against (property E-04).
+over the receipt's deltas since the snapshot, each side saturating at the remaining budget before the sum is capped by it, and pays zero if the window shows any refund, any forfeit, any withdrawal during a shortfall, or any young exit (`youngExits`), even one whose forfeit floored to zero. Each claim takes a new snapshot, so windows chain. `fund` credits the budget with what the contract actually received. `windowBlocks` is at most `2^32` and each rate at most `2^128`; supplied depth deltas are below `2^128`, so no payout product overflows and the per-side saturation is a plain minimum. Its errors are named for the broken rule: `NotPositionOwner`, `PositionNotSettled`, `PositionYoung`, `NoWindow` (no window registered), `WindowOpen(endBlock)`, `WindowTooLong` and `RateTooHigh`. It reads LOWTIDE only through `IDepthReceipt`. `register` and `claimIncentive` are non-reentrant (OpenZeppelin `ReentrancyGuardTransient`), because each settles the position through `IDepthReceipt.settle` before it writes the window: a receipt provider that called back could otherwise claim one window twice. Its purpose is to prove the receipt is a primitive another contract can price against (property E-04).
 
 ## 11. Hook permissions
 
