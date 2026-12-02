@@ -20,6 +20,10 @@ contract MockDepthReceipt is IDepthReceipt {
     mapping(bytes32 positionKey => bool settled) internal _settled;
     /// @notice Each position's scripted youth.
     mapping(bytes32 positionKey => bool young) internal _young;
+    /// @notice A contract `settle` calls back, to test the consumer's reentrancy guard; zero for none.
+    address internal _reenterTarget;
+    /// @notice The calldata of that call back.
+    bytes internal _reenterCall;
 
     /// @notice Scripts a position.
     /// @param positionKey The v4 position key.
@@ -42,9 +46,25 @@ contract MockDepthReceipt is IDepthReceipt {
         return _young[positionKey];
     }
 
+    /// @notice Scripts a call back from `settle`, as a hostile receipt provider would make.
+    /// @param target The contract to call.
+    /// @param data The calldata.
+    function setReentry(address target, bytes calldata data) external {
+        (_reenterTarget, _reenterCall) = (target, data);
+    }
+
     /// @inheritdoc IDepthReceipt
-    /// @dev Scripted: settlement is whatever `set` said; this records nothing.
-    function settle(PoolId, bytes32, uint256) external pure returns (uint256, uint256) {
+    /// @dev Scripted: settlement is whatever `set` said; this records nothing. With a reentry scripted, it makes the
+    ///      call back and bubbles up its revert.
+    function settle(PoolId, bytes32, uint256) external returns (uint256, uint256) {
+        if (_reenterTarget != address(0)) {
+            (bool ok, bytes memory ret) = _reenterTarget.call(_reenterCall);
+            if (!ok) {
+                assembly ("memory-safe") {
+                    revert(add(ret, 0x20), mload(ret))
+                }
+            }
+        }
         return (0, 0);
     }
 

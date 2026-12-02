@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Test} from "forge-std/Test.sol";
 import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
@@ -155,6 +156,23 @@ contract IncentivesTest is Test {
         uint256 paid = program.claimIncentive(KEY, ALL_ENTRIES);
 
         assertGt(paid, 0, "aged, it pays");
+    }
+
+    /// @notice Property E-04: a hostile receipt provider that reports itself as the owner and calls `claimIncentive`
+    ///         back from `settle` cannot enter a claim twice: the reentrant call reverts with the guard's error, and so
+    ///         does the claim, which pays nothing.
+    /// @dev Without the guard the reentrant claim would run inside the outer one and write the window under it.
+    function test_E04_providerCannotReenter() public {
+        address hostile = address(receipts);
+        receipts.set(KEY, hostile, true, _supplied());
+        vm.roll(vm.getBlockNumber() + WINDOW);
+        receipts.setReentry(address(program), abi.encodeCall(program.claimIncentive, (KEY, ALL_ENTRIES)));
+
+        vm.prank(hostile);
+        vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        program.claimIncentive(KEY, ALL_ENTRIES);
+
+        assertEq(token.balanceOf(hostile), 0, "nothing paid");
     }
 
     /// @notice Property E-04: `fund` credits what the contract received, so a fee-on-transfer budget token never leaves

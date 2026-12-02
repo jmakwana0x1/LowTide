@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 
 import {FixedPointMathLib} from "solady/utils/FixedPointMathLib.sol";
@@ -16,8 +17,9 @@ import {Receipt} from "../types/LowtideTypes.sol";
 /// @dev Touches LOWTIDE only through `IDepthReceipt`: it settles a position (permissionless), then reads its receipt,
 ///      owner and age. Every receipt field only grows (E-01), so the deltas between two settled snapshots are exactly
 ///      what happened in the window. A claim is refused while the position holds young liquidity, so depth that could
-///      still exit young is never paid. The contract holds the budget token and nothing else.
-contract ReceiptGatedIncentives {
+///      still exit young is never paid. `register` and `claimIncentive` are non-reentrant: each settles through the
+///      receipt provider before it writes the window (SPEC 10). The contract holds the budget token and nothing else.
+contract ReceiptGatedIncentives is ReentrancyGuardTransient {
     /// @notice Fixed-point scale of the payout rates: budget-token units per `RATE_UNIT` units of supplied depth.
     uint256 public constant RATE_UNIT = 1e18;
     /// @notice Largest window, in blocks (SPEC 10).
@@ -128,7 +130,7 @@ contract ReceiptGatedIncentives {
     /// @dev SPEC 10: settles the position first (up to `maxEntries`), so the snapshot is complete (SPEC 9).
     /// @param positionKey The v4 position key.
     /// @param maxEntries Most entries to settle, in entries.
-    function register(bytes32 positionKey, uint256 maxEntries) external {
+    function register(bytes32 positionKey, uint256 maxEntries) external nonReentrant {
         Receipt memory r = _settledReceiptOf(positionKey, maxEntries);
         Registration storage reg = _registrations[positionKey];
         // block.number < 2^64 on every chain this program targets.
@@ -146,7 +148,11 @@ contract ReceiptGatedIncentives {
     /// @param positionKey The v4 position key.
     /// @param maxEntries Most entries to settle, in entries.
     /// @return amount The amount paid, in budget-token units.
-    function claimIncentive(bytes32 positionKey, uint256 maxEntries) external returns (uint256 amount) {
+    function claimIncentive(bytes32 positionKey, uint256 maxEntries)
+        external
+        nonReentrant
+        returns (uint256 amount)
+    {
         Registration storage reg = _registrations[positionKey];
         uint256 start = reg.startBlock;
         if (start == 0) revert NoWindow();

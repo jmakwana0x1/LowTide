@@ -2,7 +2,7 @@
 
 Every finding Slither and Aderyn report on `src/` is listed here as fixed, a false positive, or accepted, with its reason. CI gates on Slither at `fail_on: medium` (ADR-017): a medium or higher finding not listed here fails the `static analysis` job. Each suppression is a `// slither-disable-next-line <detector>` on the one function this document names, never a detector excluded globally.
 
-Tools: Slither 0.11.6 (102 detectors, 53 contracts analyzed), Aderyn 0.6.8. Source: the P6 `workflow_dispatch` run on `cd59292`.
+Tools: Slither 0.11.6 (102 detectors, 53 contracts analyzed), Aderyn 0.6.8. Source: the P6 `workflow_dispatch` run on `cd59292`, rechecked on `2a4251c` (17 results there, every medium listed below).
 
 ## Slither: 40 results
 
@@ -21,6 +21,7 @@ Tools: Slither 0.11.6 (102 detectors, 53 contracts analyzed), Aderyn 0.6.8. Sour
 | `unused-return` | `LowtideHook.createPool` (`poolManager.initialize`) | False positive, suppressed | The returned tick is not needed; registration already validated the price (SPEC 2.3). |
 | `unused-return` | `BandMeter.spotParams`, `BandMeter.walk`, `BlockOpen.open`, `GhostBook.advancePointer` (tuple reads) | False positive, suppressed | Destructuring reads of `getSlot0`, `getTickLiquidity` and `SwapMath.computeSwapStep` that keep only the fields the meter uses. |
 | `unused-return` | `ReceiptGatedIncentives._settledReceiptOf` (`receipts.settle`) | False positive, suppressed | Settles for completeness; the receipt read after it is what the consumer prices (SPEC 10). |
+| `reentrancy-no-eth` | `ReceiptGatedIncentives.claimIncentive` (window written after `IDepthReceipt.settle`), first reported on `2a4251c` | Fixed | `register` and `claimIncentive` are `nonReentrant` (OpenZeppelin `ReentrancyGuardTransient`, SPEC 1.1.24); `test_E04_providerCannotReenter` has a hostile provider call back from `settle`. |
 | `uninitialized-local` | `LowtideHook._afterSwap.unspecified`, `EntryLog.close.wBid` and `wAsk`, `PositionLedger._walk.present` | Fixed | Initialized explicitly (`= 0`, `= false`); behaviour unchanged, since Solidity zero-initializes locals. |
 
 ### Low and informational (reported, do not gate)
