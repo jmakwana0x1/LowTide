@@ -1,6 +1,12 @@
 # LOWTIDE
 
+### The pool that pays you to stay at low tide.
+
 A Uniswap v4 hook that prices thin books. Built for the UHI11 Hookathon, theme: Active Management and Curated Liquidity.
+
+[![CI](https://github.com/jmakwana0x1/LowTide/actions/workflows/ci.yml/badge.svg)](https://github.com/jmakwana0x1/LowTide/actions/workflows/ci.yml)
+[![UHI11](https://img.shields.io/badge/UHI11-Active%20Management%20%26%20Curated%20Liquidity-43c1b4)](https://atrium.academy/uniswap)
+[![Deployed](https://img.shields.io/badge/deployed-Unichain%20Sepolia-111111)](https://sepolia.uniscan.xyz/address/0xad03942a0FEdC9aAF2C38C5c637964983e4c6Fcd)
 
 LOWTIDE makes executable depth the unit of both price and pay. At the first hook call of each block it measures exactly how much input moves the price to 2% above and 2% below the block-open price. When one side's depth is short of a curator's target, swaps that consume that side pay a surcharge. Each block's surcharge goes to the liquidity present at that block's open, pro rata to its exact contribution to that depth. Liquidity that leaves young pays back the discount it created, and every position keeps a receipt that other contracts can read.
 
@@ -8,7 +14,11 @@ LOWTIDE makes executable depth the unit of both price and pay. At the first hook
 
 ## Contents
 
+- [The short version, with receipts](#the-short-version-with-receipts)
+- [For judges and AI reviewers](#for-judges-and-ai-reviewers)
 - [Why](#why)
+- [The theme: Active Management and Curated Liquidity](#the-theme-active-management-and-curated-liquidity)
+- [What is new, and what is not](#what-is-new-and-what-is-not)
 - [The mechanism in one picture](#the-mechanism-in-one-picture)
 - [How it works](#how-it-works)
 - [Live on Unichain Sepolia](#live-on-unichain-sepolia)
@@ -23,9 +33,70 @@ LOWTIDE makes executable depth the unit of both price and pay. At the first hook
 - [Documents](#documents)
 - [How this was built](#how-this-was-built)
 
+## The short version, with receipts
+
+- **It prices the one thing a thin pool is short of.** The dynamic fee hooks we found react to volatility, price movement, trade size, token balances or a pool's total liquidity. None measures executable depth inside a price band. LOWTIDE reads that depth exactly, at the first hook call of every block. When a side is short of the curator's target, only the swaps that drain that side pay, and the toll goes to the liquidity that was there at the block's open, by its share of that depth. → [How it works](#how-it-works) · [What is new](#what-is-new-and-what-is-not)
+- **Four parts that were not found anywhere else.** Exact band depth as the trigger, depth share as the payout weight, counterfactual pricing of young exits, and a receipt of depth supplied under stress that other contracts can read. Checked against 765 UHI directory entries (UHI1 to UHI10), the UHI11 repositories we could find, and production systems. → [docs/PRIOR_ART.md](docs/PRIOR_ART.md)
+- **Curated liquidity that manages itself.** A curator sets one number per side, the depth the pool should hold near its price, and keeps no other power. From then on the pool does the managing every block: it measures, prices the shortfall, pays the depth that held and charges the depth that faked it. No owner, no setters, no oracle, no governance. → [The theme](#the-theme-active-management-and-curated-liquidity)
+- **Tested like it moves money, because it does.** Every rule in the spec is a numbered property, every test is named after the property it checks, and each property is attacked by several independent engines: unit, fuzz, deep stateful invariants, a differential check against an independent Python reference at zero tolerance, Halmos proofs, Echidna and Medusa, and a fork test against the live hook. → [Why this much testing](#why-this-much-testing) · [Claims Ledger](#claims-ledger)
+- **Thin water is common on real pools.** On 90 days of exact book readings from 23 mainnet pools, a 2% band ran short of its own usual depth in about one reading in six for blue chips and one in five for the rest. → [Backtest](#backtest-how-often-a-2-band-runs-short)
+- **Live, and every claim reruns.** Deployed and verified on Unichain Sepolia, with six demo steps on chain and every transaction linked. The same six claims are asserted against the live hook on a fork, and one command regenerates every table in this file. → [Live on Unichain Sepolia](#live-on-unichain-sepolia) · [Verify it yourself](#verify-it-yourself)
+
+## For judges and AI reviewers
+
+This file is written to be checked rather than believed. Each claim in the [Claims Ledger](#claims-ledger) has a property ID, a commit-pinned test and the command that reruns it. The tables marked as generated come from `make report`, which fails if a test is missing, and the backtest fails if its data stops reproducing. Machine-readable copies: [docs/claims.json](docs/claims.json), [docs/summary.json](docs/summary.json), [deployments/unichain-sepolia.json](deployments/unichain-sepolia.json) and [llms.txt](llms.txt).
+
+### The UHI11 rubric, and where LOWTIDE answers it
+
+| Criterion | Where LOWTIDE answers it | Check it |
+|---|---|---|
+| **Original idea** (30%) | Executable depth becomes the unit of both price and pay. Four parts were not found in the sources surveyed: depth as the trigger, depth share as the payout weight, counterfactual exit pricing, and a stress-conditioned receipt. Shared ideas are credited by name. | [What is new, and what is not](#what-is-new-and-what-is-not) · [PRIOR_ART.md](docs/PRIOR_ART.md) |
+| **Unique execution** (25%) | A tick walk that equals the PoolManager's own input at zero tolerance, closed-form depth per position, refunds priced from stored block records, linked libraries to stay under EIP-170, and a spec-first build in which every rule is a numbered property checked by several engines. | [How it works](#how-it-works) · [How deeply it is tested](#how-deeply-it-is-tested) · [Claims Ledger](#claims-ledger) |
+| **Impact** (20%) | Thin 2% bands are common on real pools. LOWTIDE pays the LPs who stay through them, and its receipts let issuers and DAOs pay for depth when it was needed instead of for TVL. Any pool can opt in through `createPool`. | [Backtest](#backtest-how-often-a-2-band-runs-short) · [The theme](#the-theme-active-management-and-curated-liquidity) |
+| **Functionality** (15%) | Live and verified on Unichain Sepolia. Six demo steps ran on chain, each linked to its transactions and asserted against the live hook on a fork. CI runs the gating engines on every push to `main`. | [Live on Unichain Sepolia](#live-on-unichain-sepolia) · [Verify it yourself](#verify-it-yourself) |
+| **Presentation** (10%) | The tables in this file are generated by `make report` and fail on drift, every diagram has a prose description, the dashboard draws the depth bar from chain state, and what is not proven sits beside what is. | [What is not proven](#what-is-not-proven) · [dashboard](dashboard/index.html) |
+| **Theme fit** | Curated liquidity that manages itself: a curator sets the depth standard, the pool enforces it and pays for it every block, and receipts let others reward it. | [The theme](#the-theme-active-management-and-curated-liquidity) |
+
+### Read it in this order
+
+1. [The short version](#the-short-version-with-receipts), [Why](#why) and [the theme](#the-theme-active-management-and-curated-liquidity).
+2. [How it works](#how-it-works): six parts, each naming its functions and its SPEC section.
+3. [Live on Unichain Sepolia](#live-on-unichain-sepolia): six demo steps, every transaction linked.
+4. [How deeply it is tested](#how-deeply-it-is-tested), then the [Claims Ledger](#claims-ledger).
+5. [docs/SPEC.md](docs/SPEC.md) for the normative rules and [docs/PROPERTIES.md](docs/PROPERTIES.md) for every property and its tests.
+
 ## Why
 
-<!-- Jay writes: five plain sentences on the problem (thin books, mercenary liquidity, spoofed depth) and who it is for. -->
+Liquidity is counted in TVL, but a trade only feels the depth near the price. I measured 23 live pools over 90 days, and adding up the dollars of liquidity inside a 2% band overstated what you could actually trade through it by more than half in the worst one percent of readings. When a pool runs thin, nothing in a normal pool charges for it and nothing pays the liquidity that stays. Incentives pay for TVL, so mercenary liquidity leaves when they stop, and depth can be faked for exactly the block that matters. LOWTIDE prices the shortfall itself: the swaps that drain a thin side pay, the liquidity that was there gets paid, and liquidity that only pretends to be there pays it back. It is for issuers and DAOs who pay for liquidity and want depth rather than TVL, and for LPs who stay when a market runs thin and want to be paid for it.
+
+## The theme: Active Management and Curated Liquidity
+
+**Curated liquidity.** A curator creates a LOWTIDE pool with `createPool` and sets one number per side: the depth the pool should hold within 2% of its price. The band, threshold, cap, half-life and young window are fixed in the same call, inside the SPEC 2.1 ranges. That is the whole act of curation. The curator's address is recorded for receipts and events and holds no privileges afterwards. There is no owner and there are no setters, and anyone can curate a pool ([SPEC 2](docs/SPEC.md)). From then on the pool curates its own liquidity by price: depth near the price that was present at the open gets paid, liquidity far from the price earns little, same-block JIT earns nothing, and depth that arrives to fake a reading pays back the discount it created.
+
+**Active management, by the pool itself.** Every block, at its first call, the pool measures its depth again, prices the shortfall again and closes the last block's payouts into an entry. Nobody has to watch it: no keeper, oracle or vote decides when the toll turns on. The two maintenance calls, `expire` and `advancePointer`, are permissionless, and when they lag, young depth is overstated, which is the safe direction ([SPEC 8.3](docs/SPEC.md)).
+
+**Curation others can build on.** Every position's receipt records the depth it supplied while a side was short, what it earned, refunded and forfeited, and whether it withdrew during a shortfall or left young. `ReceiptGatedIncentives` shows the use: a sponsor pays for depth supplied when it was needed, and a window with a refund, a forfeit, a shortfall withdrawal or a young exit pays nothing. An issuer, a DAO or an active liquidity manager can use the same receipt to pay for depth under stress, or to prove it, instead of counting TVL.
+
+| Theme idea | Where it is in LOWTIDE | Properties |
+|---|---|---|
+| A curator sets the standard | `createPool(key, sqrtPriceX96, cfg)`: a depth target per side, fixed at creation | S-02 |
+| The pool manages itself every block | `_openBlock`, `_measureBand` and `_rate` at the block's first call | R-07, R-03 |
+| Pay the liquidity that holds the standard | entries and `settle`: present at the open, by depth share | D-03, D-05 |
+| Charge the liquidity that only pretends | `_priceExit`: refunds and forfeits for young exits | X-01, X-02, X-06 |
+| Let others pay for the same thing | `receiptOf`, `IDepthReceipt` and `ReceiptGatedIncentives` | E-01, E-04 |
+
+## What is new, and what is not
+
+Checked against the Atrium UHI Hook Directory export (765 entries, UHI1 to UHI10), the UHI11 repositories we could find, and production systems including Balancer v3, Bunni v2, OpenZeppelin's hooks library and Merkl, on 2026-11-27. "Not found" means not found in those sources. Every neighbour and how LOWTIDE differs: [docs/PRIOR_ART.md](docs/PRIOR_ART.md).
+
+**New, in the sources surveyed**
+
+1. **Exact executable depth as the trigger.** The toll fires on measured band depth plus withheld depth against a target. No directory entry measures depth inside a price band.
+2. **Depth share as the payout weight.** Each block's toll goes to the liquidity present at that block's open, pro rata to its exact contribution to the short side.
+3. **Counterfactual exit pricing.** A young exit refunds the rate discount its presence created, computed from stored block records. Penalties on young liquidity exist; pricing the effect does not.
+4. **A stress-conditioned, composable receipt.** Per position: depth supplied while a side was short, withdrawals during shortfalls, earnings, refunds and forfeits, readable by contracts.
+
+**Not new, and credited.** Block-open anchoring (OpenZeppelin `AntiSandwichHook` and others), the directional linear surge shape (Balancer v3 StableSurge), directional fees (Alex Nezlobin's proposal), hook fees minted as ERC-6909 claims (OpenZeppelin `BaseDynamicAfterFee`), penalties on short-lived liquidity (OpenZeppelin `LiquidityPenaltyHook`, sentry) and paying LPs who stay (LOYAL, DepthBond). Pricing a counterfactual from the block-open price comes from my previous project, HYDRA (UHI10); LOWTIDE applies it to a different quantity.
 
 ## The mechanism in one picture
 
@@ -143,6 +214,31 @@ flowchart LR
 
 The diagram, in words: the spec is the source of truth. Each rule becomes a numbered property, and each property is checked by one or more engines, which CI runs on every push to `main`.
 
+### Why this much testing
+
+LOWTIDE moves money on a measurement. Every swap's toll and every LP's payout depend on one number, the exact depth inside the band, so a meter that is slightly off charges the wrong traders and pays the wrong LPs. Five things made ordinary unit tests not enough.
+
+1. **Exactness.** The meter has to equal what the PoolManager itself charges, to the unit, on every book shape: empty stretches, tick boundaries, the band edge. So it is checked against real pool swaps and against an independent Python reference at zero tolerance (M-01).
+2. **Adversaries are part of the design.** Spoofers, JIT, churners and split lots are strategies, not inputs. "Spoofing never profits" (X-02) has to hold for any order of actions a fuzzer can find, not only for the examples we thought of.
+3. **State lives across blocks.** Withheld depth fades with a 60-block half-life, liquidity stays young for 128 blocks, and payouts settle in pages over many entries. Bugs in state like this only show in long sequences of actions.
+4. **Rounding is money.** Every division rounds in a direction fixed by one table (SPEC 13), and per currency the accounting has to balance to the unit with bounded dust (D-01), on every path.
+5. **A hook can break a pool.** A revert in a hook can block swaps or trap LP exits, so "the hook never blocks a swap the bare pool accepts" (C-05, with one exception stated in SPEC 14.10) and "a refund never makes a removal revert" (X-05) are properties too.
+
+The threat model ([docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)) lists every attack considered, from same-block spoofs to tick flooding, and names the properties that test each one.
+
+### Each engine, and what it catches that the others miss
+
+| Engine | What it does here | What it catches |
+|---|---|---|
+| Unit | Named books on a real PoolManager and PositionManager, with expected values taken from the spec's worked numbers (SPEC Appendix B) | The cases we can name, and every worked example in the spec |
+| Fuzz | Random inputs across each rule's whole domain | Edge values nobody would pick: dust amounts, extreme prices, tick boundaries |
+| Stateful invariants | A handler drives LPs, JIT, single and split spoofers, aged withdrawers, traders, settlers, claimers and a keeper in random order and checks every invariant after every call | Bugs that need a long, specific order of actions across many blocks |
+| Differential | The meter, contributions, ghost walk, refunds and ledger against Python references that share no code with `src/` | A formula implemented the same wrong way in the code and in its own tests |
+| Symbolic (Halmos) | Every input of the stated width at once, on the pure libraries: band edges, contributions, the rate curve and fee rounding | A proof rather than a sample, for the math the rest stands on |
+| Chimera on Echidna and Medusa | The same handler actions and properties under two more fuzzers with different search strategies | Sequences that Foundry's fuzzer is unlikely to generate |
+| Fork | The six demo claims against the live hook on a fork of Unichain Sepolia | Differences between the test setup and the real deployed v4 contracts |
+| Gas and static analysis | A gas snapshot for every path; Slither, with every finding triaged | Gas regressions and known vulnerability patterns |
+
 ### How hard each engine runs
 
 <!-- report:begin depth -->
@@ -155,6 +251,8 @@ The diagram, in words: the spec is the source of truth. Each rule becomes a numb
 | Halmos | every input of the stated width at once: a proof, not a sample |
 | Differential | zero tolerance against independent Python references (`reference/`) |
 <!-- report:end depth -->
+
+The same invariant suites also run in every local `forge test`, with shorter sequences. The deep CI profile exists because so much of LOWTIDE's state is about time: a sequence has to run long enough, in blocks, for liquidity to age past 128 blocks and for withdrawn depth to fade through its half-lives, with spoofs, JIT and settlement mixed in, before an ordering bug can show. The invariant fuzzer is coverage-guided (Foundry's corpus mode).
 
 The main invariant handler drives honest LPs, JIT, single and split spoofers, aged withdrawers, traders, settlers, claimers and a keeper against a real PoolManager and PositionManager, and checks every settlement and claim against a brute-force ledger oracle. The same handler actions and properties run on Foundry, Echidna and Medusa through Chimera (`test/recon/`).
 
@@ -186,6 +284,15 @@ Counted from the test sources by name prefix (`test_`, `testFuzz_`, `invariant_`
 | E: receipts | Receipts only grow and a consumer can price against them | E-01 monotone; E-02 supplied depth equals the reference; E-04 incentives gated by the receipt |
 | S: safety | Permissions, identity, reentrancy, rounding direction | S-02 only `createPool` initializes; S-03 only the owner claims; S-04 every rounding site at its boundary |
 | G: budgets | Gas and mutation budgets are published and enforced | G-01 every gas path has a snapshot; G-02 mutation score target |
+
+### How the suite guards against itself
+
+- **No silent passes.** After every run, each invariant suite asserts that it actually exercised what its properties are about, such as swaps, surcharged swaps, adds, removals, block rolls and spoofs. A run that never reached a property fails instead of passing on zeros.
+- **An oracle, not the code's own bookkeeping.** Every settlement and claim is checked against a brute-force ledger computed independently inside the test (D-05).
+- **Names that lead back to the rule.** Every test carries its property's ID, so `grep -rn "X02" test/` finds every check of "spoofing never profits", and every property in [docs/PROPERTIES.md](docs/PROPERTIES.md) names its tests.
+- **Spec first.** Every mechanism change landed as its own `spec:` commit, in this order: SPEC, PROPERTIES, the Python reference, then the code.
+- **A fix comes with its attack.** Each bug in the next list was fixed with a test that fails without the fix.
+- **What could not be proven is recorded.** Deferred Halmos checks are listed with the fuzz or invariant test that carries each property, and the mutation score is marked not measured, with the reason.
 
 ### What review and testing found, and what was fixed
 

@@ -18,7 +18,7 @@ You are building LOWTIDE, a Uniswap v4 hook for the UHI11 theme Active Managemen
 4. **Exactness.** Rounding follows the SPEC 13 table. Every rounding site carries a comment naming its direction and its row.
 5. **No hidden numbers.** Gas, test counts, mutation score and coverage come only from `make report`. Never type them into the README.
 6. **No unsupported claims.** Nothing goes in the README unless the Claims Ledger has a property, a permalink and a command for it.
-7. **No em-dashes or en-dashes** in any file: code, comments, docs, commit messages. A hook rejects them..
+7. **No em-dashes or en-dashes** in any file: code, comments, docs, commit messages. A hook rejects them.
 9. **Pinned dependencies.** Never bump a dependency or a tool version outside Phase 0 without an ADR.
 10. **No secrets.** Never read `.env`; never print keys; never commit `.env` or `CLAUDE.local.md`.
 
