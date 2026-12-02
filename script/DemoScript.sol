@@ -62,6 +62,13 @@ abstract contract DemoScript is Script, DemoSteps {
         vm.writeJson(string.concat("\"", vm.toString(value), "\""), UnichainSepolia.DEPLOYMENTS, path);
     }
 
+    /// @notice Records a 32-byte value in the deployments file.
+    /// @param path The JSON key.
+    /// @param value The value.
+    function _save(string memory path, bytes32 value) internal {
+        vm.writeJson(string.concat("\"", vm.toString(value), "\""), UnichainSepolia.DEPLOYMENTS, path);
+    }
+
     /// @notice Records a number in the deployments file.
     /// @param path The JSON key.
     /// @param value The number.

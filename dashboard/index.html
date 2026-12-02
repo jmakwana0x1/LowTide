@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LOWTIDE depth bar</title>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #161b22; --ink: #e6edf3; --muted: #8b949e; --line: #30363d;
+    --bid: #3fb950; --ask: #58a6ff; --short: #f85149; --target: #d29922;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f6f8fa; --panel: #ffffff; --ink: #1f2328; --muted: #59636e; --line: #d0d7de;
+      --bid: #1a7f37; --ask: #0969da; --short: #cf222e; --target: #9a6700; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 32px 20px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: 0.02em; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; }
+  svg { width: 100%; height: auto; display: block; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 16px; }
+  .stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 13px; }
+  .short b { color: var(--short); }
+  .desc { color: var(--muted); font-size: 14px; margin-top: 16px; }
+  .err { color: var(--short); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  a { color: var(--ask); }
+</style>
+</head>
+<body>
+<main>
+  <h1>LOWTIDE depth bar</h1>
+  <p class="sub">Unichain Sepolia (1301), read live from the hook's <code>openOf</code> and <code>configOf</code>.
+    <span id="where"></span></p>
+  <div class="panel">
+    <svg id="bar" viewBox="0 0 900 170" role="img" aria-labelledby="bar-title">
+      <title id="bar-title">Bid and ask priced depth within the band, against each side's target</title>
+    </svg>
+    <div class="grid" id="stats"></div>
+    <p class="desc">The bar shows priced depth within the band below the block-open price on the left (bid, token0) and
+      above it on the right (ask, token1). Priced depth is the exact depth measured at the block's first call plus
+      withheld depth from recent aged withdrawals. The solid tick on each side is the curator's target; the dashed tick
+      is the threshold below which that side is short. A short side turns red and its swaps pay the rate shown, in pips
+      (10,000 pips is 1%).</p>
+    <p class="desc" id="status">Loading.</p>
+  </div>
+</main>
+<script>
+"use strict";
+const RPC = "https://sepolia.unichain.org";
+const EXPLORER = "https://sepolia.uniscan.xyz";
+const SEL_OPEN = "0x0ce94115";    // openOf(bytes32)
+const SEL_CONFIG = "0x6ef61607";  // configOf(bytes32)
+const REFRESH_MS = 4000;
+const BPS = 10000n;
+
+async function call(to, data) {
+  const res = await fetch(RPC, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{ to, data }, "latest"] }) });
+  const j = await res.json();
+  if (j.error) throw new Error(j.error.message);
+  return j.result;
+}
+
+// Splits ABI-encoded static words into BigInts.
+function words(hex) {
+  const h = hex.slice(2), out = [];
+  for (let i = 0; i < h.length; i += 64) out.push(BigInt("0x" + h.slice(i, i + 64)));
+  return out;
+}
+
+// Tokens with 18 decimals, rounded to whole units, for display.
+function tokens(x) { return Number(x / 10n ** 18n).toLocaleString("en-US"); }
+
+async function config() {
+  const q = new URLSearchParams(location.search);
+  if (q.get("hook") && q.get("pool")) return { hook: q.get("hook"), poolId: q.get("pool") };
+  const res = await fetch("../deployments/unichain-sepolia.json", { cache: "no-store" });
+  const d = await res.json();
+  return { hook: d.hook, poolId: d.poolId };
+}
+
+function draw(o, c) {
+  const svg = document.getElementById("bar");
+  const W = 900, mid = W / 2, half = 420, y = 60, h = 50;
+  // The scale fits twice the larger target, so a side at target fills half its length.
+  const scale = 2n * (c.targetBid > c.targetAsk ? c.targetBid : c.targetAsk);
+  const len = (v) => Math.min(half, Number((v * BigInt(half * 1000)) / scale) / 1000);
+  const thr = (t) => (t * (BPS - c.thresholdBps)) / BPS;
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const bidColor = o.rateBid > 0n ? css("--short") : css("--bid");
+  const askColor = o.rateAsk > 0n ? css("--short") : css("--ask");
+  const tick = (x, dashed) =>
+    `<line x1="${x}" y1="${y - 14}" x2="${x}" y2="${y + h + 14}" stroke="${css("--target")}" stroke-width="2"` +
+    (dashed ? ` stroke-dasharray="4 4"` : "") + `/>`;
+  svg.innerHTML = svg.querySelector("title").outerHTML +
+    `<rect x="${mid - len(o.pricedBid)}" y="${y}" width="${len(o.pricedBid)}" height="${h}" rx="4" fill="${bidColor}"/>` +
+    `<rect x="${mid}" y="${y}" width="${len(o.pricedAsk)}" height="${h}" rx="4" fill="${askColor}"/>` +
+    `<line x1="${mid}" y1="${y - 24}" x2="${mid}" y2="${y + h + 24}" stroke="${css("--muted")}" stroke-width="2"/>` +
+    tick(mid - len(c.targetBid), false) + tick(mid + len(c.targetAsk), false) +
+    tick(mid - len(thr(c.targetBid)), true) + tick(mid + len(thr(c.targetAsk)), true) +
+    `<text x="${mid - 8}" y="${y - 30}" text-anchor="end" fill="${css("--ink")}" font-size="15">` +
+      `bid ${o.rateBid > 0n ? "short, " + o.rateBid + " pips" : "healthy"}</text>` +
+    `<text x="${mid + 8}" y="${y - 30}" fill="${css("--ink")}" font-size="15">` +
+      `ask ${o.rateAsk > 0n ? "short, " + o.rateAsk + " pips" : "healthy"}</text>` +
+    `<text x="${mid}" y="${y + h + 42}" text-anchor="middle" fill="${css("--muted")}" font-size="13">` +
+      `block-open price, ${Number(c.bandBps) / 100}% band each side</text>`;
+}
+
+function stats(o, c) {
+  const item = (label, value, short) =>
+    `<div class="stat${short ? " short" : ""}"><span>${label}</span><b>${value}</b></div>`;
+  document.getElementById("stats").innerHTML =
+    item("Open block", o.blockNumber.toLocaleString("en-US"), false) +
+    item("Bid rate (pips)", o.rateBid.toString(), o.rateBid > 0n) +
+    item("Ask rate (pips)", o.rateAsk.toString(), o.rateAsk > 0n) +
+    item("Bid priced depth (token0)", tokens(o.pricedBid), o.rateBid > 0n) +
+    item("Ask priced depth (token1)", tokens(o.pricedAsk), o.rateAsk > 0n) +
+    item("Bid measured depth (token0)", tokens(o.depthBid), false) +
+    item("Ask measured depth (token1)", tokens(o.depthAsk), false) +
+    item("Target per side", tokens(c.targetAsk), false);
+}
+
+async function tick(cfg) {
+  try {
+    const arg = cfg.poolId.slice(2).padStart(64, "0");
+    const [ow, cw] = [words(await call(cfg.hook, SEL_OPEN + arg)), words(await call(cfg.hook, SEL_CONFIG + arg))];
+    const o = { blockNumber: ow[0], rateBid: ow[1], rateAsk: ow[2], flags: ow[3], sqrtPriceX96: ow[4],
+      depthBid: ow[5], depthAsk: ow[6], pricedBid: ow[7], pricedAsk: ow[8] };
+    const c = { bandBps: cw[0], thresholdBps: cw[1], maxRatePips: cw[2], targetBid: cw[5], targetAsk: cw[6] };
+    if (c.targetAsk === 0n) throw new Error("pool not registered on this hook");
+    draw(o, c);
+    stats(o, c);
+    document.getElementById("status").textContent = "Updated " + new Date().toLocaleTimeString() + ".";
+  } catch (e) {
+    document.getElementById("status").innerHTML = `<span class="err">Could not read the hook: ${e.message}</span>`;
+  }
+}
+
+config().then((cfg) => {
+  document.getElementById("where").innerHTML =
+    `Hook <a href="${EXPLORER}/address/${cfg.hook}">${cfg.hook.slice(0, 10)}…</a>, pool <code>${cfg.poolId.slice(0, 10)}…</code>.`;
+  tick(cfg);
+  setInterval(() => tick(cfg), REFRESH_MS);
+}).catch((e) => {
+  document.getElementById("status").innerHTML =
+    `<span class="err">No deployment found (${e.message}). Open with ?hook=0x...&pool=0x...</span>`;
+});
+</script>
+</body>
+</html>

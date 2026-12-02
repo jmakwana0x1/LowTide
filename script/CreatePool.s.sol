@@ -26,6 +26,7 @@ contract CreatePool is DemoScript {
         _save(".token1", Currency.unwrap(key.currency1));
         _save(".incentives", address(incentives));
         _save(".demoRouter", address(demoRouter));
+        _save(".poolId", PoolId.unwrap(_poolId()));
         console2.log("pool registered on hook", address(hook));
         console2.logBytes32(PoolId.unwrap(_poolId()));
     }
