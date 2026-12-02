@@ -1,6 +1,6 @@
 # LOWTIDE Mechanism Specification
 
-Version 1.1.22, 2026-12-01. Status: normative.
+Version 1.1.23, 2026-12-02. Status: normative.
 
 Code, tests, scripts and documentation conform to this file. Where they disagree, this file is right until it is amended through the process in section 15. Every rule here has a property ID in `docs/PROPERTIES.md`; a rule without a property is a bug in this spec.
 
@@ -17,7 +17,7 @@ LOWTIDE is a Uniswap v4 hook that makes executable depth the unit of both price 
 | Open price `p_b` | `slot0.sqrtPriceX96` read at the open of block `b`. |
 | Band | `[p_b * sqrt(1 - x), p_b * sqrt(1 + x)]` in sqrt-price, `x = bandBps / 10_000`. The bid edge is `e_bid(b) = p_b * sqrt(1 - x)`, the ask edge `e_ask(b) = p_b * sqrt(1 + x)`, both computed by one function, `_bandEdges(p_b, bandBps)`, in this order: rounded down (section 13), clamped into `[MIN_SQRT_PRICE + 1, MAX_SQRT_PRICE - 1]`, the tightest price limits a v4 swap accepts, then capped at `p_b`: `e_bid = min(p_b, max(floor(p_b * sqrt(1 - x)), MIN_SQRT_PRICE + 1))` and `e_ask = max(p_b, min(floor(p_b * sqrt(1 + x)), MAX_SQRT_PRICE - 1))`. For `p_b` in `[MIN_SQRT_PRICE + 2, MAX_SQRT_PRICE - 2]`, `e_bid < p_b < e_ask` and both edges are valid v4 swap limits; at `p_b <= MIN_SQRT_PRICE + 1` (including `MIN_SQRT_PRICE`, which `initialize` accepts) `e_bid = p_b`, and at `p_b = MAX_SQRT_PRICE - 1` `e_ask = p_b` (property M-06). |
 | Depth `D_s(b)` | The pre-fee input, in side `s`'s input currency, that moves the price from `p_b` to `e_s(b)` through the live tick book, computed with v4-core's own swap-step arithmetic (section 4). |
-| Withheld `W_s` | Band contribution of aged liquidity withdrawn recently, decaying with half-life `H` (section 5). |
+| Withheld `W_s` | Band contribution of aged liquidity withdrawn recently and not yet added back, decaying with half-life `H` (section 5). |
 | Forfeited depth `X_s(b)` | The contributions at `p_b` of the young amounts removed in block `b` that were present at its open (section 8.2). Block `b`'s entry rate divides by `D_s(b) - X_s(b)`, the depth that will be credited. |
 | Priced depth `P_s(b)` | `D_s(b) + W_s(b)`. The quantity the rate is computed from. |
 | Target `T_s` | The curator's required depth for side `s`, in that side's input currency. |
@@ -104,11 +104,11 @@ If a walk reports `anchorMismatch`, `exhausted` or `capped`, the side's rate for
 
 ### 5.1 Withheld depth
 
-When aged liquidity `x` leaves a position at block `b`, `W_s += c(x, range, b, s)` for both sides, measured at block `b`'s open price. Young liquidity never adds to `W` (section 8 prices it instead). Every add consumes `W`: when liquidity `x` is added at block `b`, `W_s = max(W_s(b) - c(x, range, b, s), 0)` for both sides, rebased at `b` as section 5.2 rebases a withdrawal. Withheld depth stands for depth that left and has not come back; depth that comes back, from any position, is counted once, in `D`, never also in `W`. Effect: an aged withdrawal leaves priced depth unchanged at the price where it happened, so withdrawals alone never switch the surcharge on (property R-04), and removing and re-adding the same depth never inflates priced depth (property R-08).
+When aged liquidity `x` leaves a position at block `b`, `W_s += c(x, range, b, s)` for both sides, measured at block `b`'s open price. Young liquidity never adds to `W` (section 8 prices it instead). Every add consumes `W`: when liquidity `x` is added at block `b`, `W_s = max(W_s(b) - c(x, range, b, s), 0)` for both sides, rebased at `b` as section 5.2 rebases a withdrawal. Withheld depth stands for depth that left and has not come back; depth that comes back, from any position, is counted once, in `D`, never also in `W`. The amount an add consumes, `u_s = min(W_s(b), c(x, range, b, s))`, is stored on its lot (section 8.1). When a removal at block `b'` draws a young part `x_l` from lot `l` holding liquidity `L_l`, it gives that share back: `W_s += decay(floor(u_s(l) * x_l / L_l), b' - l.addBlock)` (section 5.2's decay, from the lot's add block), and `u_s(l)` falls by `floor(u_s(l) * x_l / L_l)`. Parts drawn from matured lots give nothing back: their depth is aged, and their removal adds its contribution to `W` as any aged removal does. So an add and a young removal of the same lot leave `W` where it was, decayed, and adding and removing liquidity can never erase withheld depth (property R-05). Effect: an aged withdrawal leaves priced depth unchanged at the price where it happened, so withdrawals alone never switch the surcharge on (property R-04), and removing and re-adding the same depth never inflates priced depth (property R-08).
 
 ### 5.2 Decay
 
-Withheld depth is stored per side as `(W0, b0)` and written only by liquidity changes: aged withdrawals add to it, adds consume it. Its value at block `b` is
+Withheld depth is stored per side as `(W0, b0)` and written only by liquidity changes: aged withdrawals and young exits add to it, adds consume it. Its value at block `b` is
 
 `W(b) = W0 * expWad(-ceil((b - b0) * LN2_WAD_UP / H)) / 1e18`
 
@@ -191,7 +191,7 @@ and for any `D_e` the `1` becomes `ceil(D_e / 2^96)`. Per currency, summed over 
 
 ### 8.1 Lots
 
-Every add creates `Lot{addBlock: b, liquidity: x}`; adds to one position in one block merge into one lot, which keeps a stable index. A removal at block `b` consumes the youngest lots first. The part drawn from lots with `b - addBlock < k` is young and priced by sections 8.2 and 8.3; the rest is aged. A lot leaves the ghost book only when its liquidity is removed or it is expired; until then it stays a lot even past `k`, and expiry merges what remains of it into the aged remainder. The pool tracks `youngUntil = max(addBlock + k)`; the ring is active while `block.number < youngUntil`.
+Every add creates `Lot{addBlock: b, liquidity: x, consumedBid: u_bid, consumedAsk: u_ask}`, where `u_s` is the withheld depth the add consumed (section 5.1); adds to one position in one block merge into one lot, which keeps a stable index and sums its `u_s`. A removal at block `b` consumes the youngest lots first. The part drawn from lots with `b - addBlock < k` is young and priced by sections 8.2 and 8.3; the rest is aged. A lot leaves the ghost book only when its liquidity is removed or it is expired; until then it stays a lot even past `k`, and expiry merges what remains of it into the aged remainder. The pool tracks `youngUntil = max(addBlock + k)`; the ring is active while `block.number < youngUntil`.
 
 **Ghost book.** Young liquidity is also kept in a second tick book: `youngNet[tick]`, the young `liquidityNet` at each tick, and a young pointer `{tick, active}` holding the young liquidity active at the tick it holds: the last open's `slot0` tick, or, while it lags (section 8.3), the tick it reached. It needs no price: the ghost walk starts from the open's own price. Every range test and crossing follows v4's own convention for that tick: a range `[l, u)` is active when `l <= tick < u`, and moving from tick `t0` to `t1` crosses each initialized tick `t` with `t0 < t <= t1` upward (adding `youngNet[t]`) or `t1 < t <= t0` downward (subtracting it). An add writes `+x` at its lower tick and `-x` at its upper tick, and adds `x` to `active` when its range contains the pointer's tick. Every removal, young or aged, reverses the ghost amount of each unexpired lot it consumes, and an expiry reverses whatever liquidity its lot still holds (nothing, if it was removed). So the ghost book holds exactly the unexpired lots' liquidity, and because that liquidity is in the pool, the pool's own tick bitmap finds every nonzero `youngNet`.
 
@@ -251,7 +251,7 @@ struct Receipt {
     uint64 firstBlock;            // block of the position's first add
     uint64 lastChangeBlock;       // block of the latest liquidity change
     uint32 entriesPresent;        // entries in which the position had nonzero contribution
-    uint32 youngExits;            // removals that drew any young liquidity (section 8.1), priced or not
+    uint32 youngExits;            // removals that drew any young liquidity (section 8.1), priced or not; saturates at 2^32 - 1
     uint128 earned0;              // settled earnings, token0 (bid side), gross of forfeits
     uint128 earned1;              // settled earnings, token1 (ask side), gross of forfeits
     uint128 suppliedBid;          // sum of bid contributions over entries with w_bid > 0
@@ -319,6 +319,7 @@ Errors are custom and named for the broken rule: `NotRegistered`, `DirectInitial
 | Refund, joint share | up | Shares of any split sum to at least `J`, so splitting never lowers the refund (X-06). |
 | Refund conversion | up, at each of its two steps | Against the remover, who chose to withdraw in the other currency. |
 | Incentive payout (`ReceiptGatedIncentives`) | down, per side | Never above the sponsor's rate; the budget cap applies after. |
+| `W` consumed by an add, given back by a young exit | consumed: exact (`min`); given back: down, on the share `u * x / L`, then down by the decay | A young exit never gives back more than its add consumed, so an add and a removal never raise `W`. |
 | Decay of `W` | down, on the exponent's magnitude (up, with `LN2_WAD_UP`) and on the product; `expWad`'s own error is within the R-06 tolerance | Releases withheld credit slightly early. |
 | Early-stop depth target (`_earlyStopTarget`) | up, on `T * (10_000 - thresholdBps) / 10_000`; then `W` subtracted; at least 1 | Exact, not lossy: for an integer `P`, `P >= ceil(X / 10_000)` exactly when `P * 10_000 >= X`, so a walk that reaches the target proves the rate is zero (M-07). The floor of 1 keeps the stop test meaningful, since a target of 0 means a full walk; when `W` alone clears the threshold the rate is zero whatever the depth. |
 | Band edges `e_bid`, `e_ask` (`_bandEdges`) | down, on `sqrt(1 -/+ x)` (the same floor sqrt in 1e18 fixed point that `stepBound` uses) and on the product with `p_b`; then clamped into `[MIN_SQRT_PRICE + 1, MAX_SQRT_PRICE - 1]`, then capped at `p_b` | At `p_b = 2^96` the bid edge is exactly the price `stepBound` takes its tick from; at any other `p_b` flooring the product widens the bid band by under `1 / e_bid` relative, far below one tick, which the slack in `stepBound` absorbs, and M-03 is checked for every `p_b`, not only `2^96`. The ask side is narrower and fits the same bound. The clamp makes every edge of a non-empty side a valid v4 swap limit (M-06). |
@@ -345,6 +346,7 @@ Bunni v2 lost about $8.4M in September 2025 to rounding directions that were saf
 15. `ReceiptGatedIncentives` keys a window by position, not by owner: a PositionManager NFT sold mid-window passes the whole window to the buyer, who claims it. Owners claim before they sell.
 16. `ReceiptGatedIncentives` pays per entry in which the position supplied depth, and anyone can create an entry on a short side with a dust swap; the budget is then spent at a pace the caller picks rather than organic flow, pro rata to every registered position. It is a pacing effect, not a transfer: no position earns more per unit of depth than another.
 17. A removal that draws on a long unexpired backlog of its position's matured lots walks them all; the permissionless `expire` clears the backlog in pages. A young removal at `k = 256` with a record in every block reads 256 ring records, several million gas (gas row `youngRemovalAtK`, at the default `k`).
+18. An LP that repositions, removing aged liquidity and adding it back in another range, and then exits the new lot young pays a refund on a discount its lot did not create: while the lot is present it adds `c` to `D` and has taken `c` from `W`, so priced depth is the same with it or without it, but section 8.3 prices `P - c(Y)`. It errs against that LP and for takers, and only within `k` blocks of the add.
 
 ## 15. Amending this spec
 

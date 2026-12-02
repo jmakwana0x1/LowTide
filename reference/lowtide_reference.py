@@ -11,6 +11,8 @@ rationals floored once (SPEC 13 "Contribution"), and each earning is floor(c * w
     supplied(entries, lower, upper, history, band_bps)
                                           SPEC 9: contributions summed over entries with w > 0, per side
     withheld_after_add(w_at_b, c)         SPEC 5.1: an add consumes withheld depth by its contribution, floored at 0
+    consumed_by_add(w_at_b, c)            SPEC 5.1: u = min(W(b), c), the amount stored on the lot
+    given_back_share(u, x, lot_liquidity) SPEC 5.1: floor(u * x / L), before decay, for a young part x of a lot
 """
 from __future__ import annotations
 
@@ -79,6 +81,16 @@ def withheld_after_add(w_at_b: int, contribution: int) -> int:
     return max(w_at_b - contribution, 0)
 
 
+def consumed_by_add(w_at_b: int, contribution: int) -> int:
+    """SPEC 5.1: the withheld depth an add consumes on one side, stored on its lot."""
+    return min(w_at_b, contribution)
+
+
+def given_back_share(consumed: int, drawn: int, lot_liquidity: int) -> int:
+    """SPEC 5.1 and 13: a young part's share of what its lot consumed, rounded down, before decay."""
+    return consumed * drawn // lot_liquidity
+
+
 def _self_check() -> None:
     # Appendix B.3: surcharge 20 over depth 60,000 pays contributions 40,000 and 20,000 13 and 6, dust 1.
     w = entry_rate(20, 60_000)
@@ -90,6 +102,10 @@ def _self_check() -> None:
     assert withheld_after_add(30_000, 30_000) == 0
     assert withheld_after_add(30_000, 50_000) == 0
     assert withheld_after_add(30_000, 10_000) == 20_000
+    # SPEC 5.1: an add and a same-block young removal of the whole lot leave W where it was.
+    u = consumed_by_add(30_000, 10_000)
+    assert withheld_after_add(30_000, 10_000) + given_back_share(u, 7, 7) == 30_000
+    assert given_back_share(10_000, 1, 3) == 3_333
 
 
 if __name__ == "__main__":
