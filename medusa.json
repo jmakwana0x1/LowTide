@@ -8,7 +8,9 @@
     "callSequenceLength": 100,
     "corpusDirectory": "cache/medusa",
     "coverageEnabled": true,
-    "targetContracts": ["CryticTester"],
+    "targetContracts": [
+      "CryticTester"
+    ],
     "predeployedContracts": {
       "BandMeter": "0xf01",
       "BlockOpen": "0xf02",
@@ -20,7 +22,11 @@
     "targetContractsBalances": [],
     "constructorArgs": {},
     "deployerAddress": "0x10000",
-    "senderAddresses": ["0x10000", "0x20000", "0x30000"],
+    "senderAddresses": [
+      "0x10000",
+      "0x20000",
+      "0x30000"
+    ],
     "blockNumberDelayMax": 60480,
     "blockTimestampDelayMax": 604800,
     "blockGasLimit": 10000000000,
@@ -47,14 +53,27 @@
           "failOnCallUninitializedVariable": false
         }
       },
-      "propertyTesting": { "enabled": false, "testPrefixes": ["property_"] },
-      "optimizationTesting": { "enabled": false, "testPrefixes": ["optimize_"] },
+      "propertyTesting": {
+        "enabled": false,
+        "testPrefixes": [
+          "property_"
+        ]
+      },
+      "optimizationTesting": {
+        "enabled": false,
+        "testPrefixes": [
+          "optimize_"
+        ]
+      },
       "targetFunctionSignatures": [],
       "excludeFunctionSignatures": []
     },
     "chainConfig": {
       "codeSizeCheckDisabled": true,
-      "cheatCodes": { "cheatCodesEnabled": true, "enableFFI": false }
+      "cheatCodes": {
+        "cheatCodesEnabled": true,
+        "enableFFI": false
+      }
     }
   },
   "compilation": {
@@ -62,9 +81,16 @@
     "platformConfig": {
       "target": ".",
       "solcVersion": "",
-      "exportDirectory": "",
-      "args": ["--foundry-compile-all", "--compile-libraries=(BandMeter,0xf01),(BlockOpen,0xf02),(EntryLog,0xf03),(ExitPricing,0xf04),(GhostBook,0xf05),(PositionLedger,0xf06)"]
+      "exportDirectory": "crytic-export-medusa",
+      "args": [
+        "--foundry-compile-all",
+        "--compile-libraries=(BandMeter,0xf01),(BlockOpen,0xf02),(EntryLog,0xf03),(ExitPricing,0xf04),(GhostBook,0xf05),(PositionLedger,0xf06)"
+      ]
     }
   },
-  "logging": { "level": "info", "logDirectory": "", "noColor": true }
+  "logging": {
+    "level": "info",
+    "logDirectory": "",
+    "noColor": true
+  }
 }
