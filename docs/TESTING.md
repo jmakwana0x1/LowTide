@@ -2,7 +2,7 @@
 
 The harness exists to make one sentence true: every claim in the README is a property in `docs/PROPERTIES.md`, and every property is checked by the engine best suited to it, with results anyone can reproduce with one command.
 
-Toolchain, pinned in `Makefile` and CI: Foundry 1.8.x, Halmos 0.3.3, Echidna 2.3.3, Medusa 1.5.1, Python 3.12 (standard library only), Slither and Aderyn at the versions CI installs. Phase 0 records the exact versions in `docs/summary.json`.
+Toolchain, pinned in `Makefile` and CI: Foundry 1.8.x, Halmos 0.3.3, Echidna 2.3.3, Medusa 1.5.1, Python 3.12 (standard library only), Slither at the version CI installs (Aderyn was retired upstream, ADR-017). Phase 0 records the exact versions in `docs/summary.json`.
 
 ## 1. Layout
 
@@ -123,7 +123,6 @@ Target: at least 85% of mutants killed across `src/`. Every survivor is listed i
 
 ```
 slither . --config-file slither.config.json
-aderyn .
 forge coverage --report lcov --report summary
 ```
 

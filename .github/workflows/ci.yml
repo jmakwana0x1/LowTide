@@ -4,8 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  schedule:
-    - cron: "17 21 * * *" # nightly deep run, 02:47 IST
   workflow_dispatch:
 
 permissions:
@@ -85,15 +83,7 @@ jobs:
       # Every medium or higher finding is fixed or suppressed per function with its reason in
       # docs/STATIC_ANALYSIS.md, so any new one fails the job (fail_on: medium in slither.config.json).
       - run: slither . --config-file slither.config.json
-      # Aderyn is pinned to a release (ADR-017); its report is triaged in docs/STATIC_ANALYSIS.md.
-      - run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/cyfrin/aderyn/releases/download/aderyn-v0.6.8/aderyn-installer.sh | sh
-      - run: |
-          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
-          mkdir -p reports
-          aderyn . --output reports/aderyn.md
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: aderyn-report, path: reports/aderyn.md }
+      # Aderyn was retired upstream and its installer withdrawn (ADR-017); Slither alone gates this job.
 
   deep:
     name: deep invariants
@@ -110,7 +100,8 @@ jobs:
 
   fuzzers:
     name: echidna and medusa
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Every push runs every engine: the repository is public, so CI minutes are not limited.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -138,7 +129,8 @@ jobs:
 
   mutation:
     name: mutation testing
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Every push runs every engine: the repository is public, so CI minutes are not limited.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:

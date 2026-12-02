@@ -1,8 +1,8 @@
 # Static analysis triage
 
-Every finding Slither and Aderyn report on `src/` is listed here as fixed, a false positive, or accepted, with its reason. CI gates on Slither at `fail_on: medium` (ADR-017): a medium or higher finding not listed here fails the `static analysis` job. Each suppression is a `// slither-disable-next-line <detector>` on the one function this document names, never a detector excluded globally.
+Every finding Slither reports on `src/` is listed here as fixed, a false positive, or accepted, with its reason. CI gates on Slither at `fail_on: medium` (ADR-017): a medium or higher finding not listed here fails the `static analysis` job. Each suppression is a `// slither-disable-next-line <detector>` on the one function this document names, never a detector excluded globally.
 
-Tools: Slither 0.11.6 (102 detectors, 53 contracts analyzed), Aderyn 0.6.8. Source: the P6 `workflow_dispatch` run on `cd59292`, rechecked on `2a4251c` (17 results there, every medium listed below).
+Tool: Slither 0.11.6 (102 detectors, 53 contracts analyzed). Source: the P6 `workflow_dispatch` run on `cd59292`, rechecked on `2a4251c` (17 results there, every medium listed below).
 
 ## Slither: 40 results
 
@@ -36,4 +36,4 @@ Tools: Slither 0.11.6 (102 detectors, 53 contracts analyzed), Aderyn 0.6.8. Sour
 
 ## Aderyn
 
-Pending the first pinned run (ADR-017): its report is uploaded as the `aderyn-report` artifact of the `static analysis` job and triaged here.
+Not run. Aderyn was retired upstream and its installer withdrawn before its first pinned run (ADR-017, CI run 46812856893), so it is removed from CI.

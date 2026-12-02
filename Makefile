@@ -72,9 +72,8 @@ gas: ## Write gas snapshots
 gas-check: ## Fail on gas regressions
 	forge snapshot --match-path 'test/gas/**' --check
 
-static: ## Slither and Aderyn
+static: ## Slither (Aderyn was retired upstream, ADR-017)
 	slither . --config-file slither.config.json
-	aderyn .
 
 report: ## Regenerate docs/summary.json and README report tables
 	python3 -I reference/tools/make_report.py

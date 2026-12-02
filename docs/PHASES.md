@@ -191,12 +191,12 @@ A gate passes when `make gate` is green locally and every CI job is green on the
 - Halmos engines of X-01 (`check_X01_refundNonNegative`) and X-06 (`check_X06_sharesSumAtLeastJ`), moved from P5b on the same policy: symbolic refund terms combine the unfloored ramp, `mulDiv` and the share's ceiling, the shape that exceeded the budget for R-02; the unit, fuzz and invariant engines of both properties land in P5b.
 - Halmos engines of R-02 (`check_R02_rateMonotone`, `check_R02_rateBounded`) and R-06 (`check_R06_decayBounded`), moved from P2, and of C-02's exact-input rounding (`check_C02_feeExactInRoundsUp`), moved from P3: on CI they exceeded the 60 s budget even on narrowed domains and config corners. Land them with a stronger solver (for example bitwuzla through `--solver`) or a longer budget, then set PROPERTIES back to `proved`. The full-domain fuzz twins carry both properties meanwhile.
 - `make mutate` at or above 85% killed, with `docs/MUTATION.md` triaging every survivor.
-- `docs/STATIC_ANALYSIS.md` triaging Slither and Aderyn; remove `continue-on-error` from the CI `static` job.
+- `docs/STATIC_ANALYSIS.md` triaging Slither (Aderyn was retired upstream, ADR-017); remove `continue-on-error` from the CI `static` job.
 - `v4-security-reviewer` subagent run against `docs/THREAT_MODEL.md`; every finding fixed or recorded.
 - `test/fork/MainnetBooks.t.sol`: M-01's `K` engine, `testDiff_M01_meterEqualsPoolSwap` on real books from the KEEL corpus pool list when `MAINNET_RPC_URL` is set (TESTING 4.6). Moved here from P1, where only the U and F engines of M-01 run, so no locally skipping test lands on `main`.
 - `check_M03_stepBoundCoversBand` in `test/symbolic/BandSymbolic.t.sol`: M-03's Halmos engine, run with `--solver-timeout-assertion 0` on a machine with at least 8 GB. Open since P1, where `getTickAtSqrtPrice` on a symbolic price exceeded the 60 s budget on a 4 GB machine; the lemma is fuzzed over the whole domain meanwhile (`testFuzz_M03_edgesWithinStepBound`).
 **Properties.** G-02, M-01 (K), M-03 (H), R-03 (C), R-07 (C); every C, D, X, E invariant also green on Echidna and Medusa.
-**Gate.** Locally `make gate`; every CI job green on the phase commit, with the `halmos` job on `make halmos-all`, and a `workflow_dispatch` run green on `echidna and medusa` (`make fuzz-all`), `mutation testing` (`make mutate`) and `static analysis` without `continue-on-error`.
+**Gate.** Locally `make gate`; every CI job green on the phase commit, with the `halmos` job on `make halmos-all`, including `echidna and medusa` (`make fuzz-all`), `mutation testing` (`make mutate`) and `static analysis` without `continue-on-error`, which run on every push since 6a.
 **Commit.** `p6: multi-engine properties, mutation and static triage`.
 
 ## P7: Deployment, demo and backtest (Tue 1 Dec, afternoon to night; parallel with P6)
