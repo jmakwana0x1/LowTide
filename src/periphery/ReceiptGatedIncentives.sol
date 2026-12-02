@@ -148,6 +148,8 @@ contract ReceiptGatedIncentives is ReentrancyGuardTransient {
     /// @param positionKey The v4 position key.
     /// @param maxEntries Most entries to settle, in entries.
     /// @return amount The amount paid, in budget-token units.
+    // The only path left is the view `registrationOf`, read-only; both writers are nonReentrant (docs/STATIC_ANALYSIS.md).
+    // slither-disable-next-line reentrancy-no-eth
     function claimIncentive(bytes32 positionKey, uint256 maxEntries)
         external
         nonReentrant
