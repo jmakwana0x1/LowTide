@@ -17,7 +17,8 @@ optimizer_runs = 10_000
 bytecode_hash = "none"
 ffi = false                       # mutation testing rejects ffi; differential tests use profile.diff
 threads = 4                       # caps parallel test threads so a 4 GB WSL machine stays within memory
-fs_permissions = [{ access = "read", path = "./reference" }]
+# reference/ for the differential tests; deployments/ is where the P7 scripts record addresses and demo hashes.
+fs_permissions = [{ access = "read", path = "./reference" }, { access = "read-write", path = "./deployments" }]
 
 [fuzz]
 runs = 1_000

@@ -13,6 +13,11 @@ SRC_MUTATE ?= $(wildcard src/libraries/*.sol) src/LowtideHook.sol
 MUTATION_JOBS ?= 1
 # Deployable contracts whose sizes the build checks against EIP-170 and EIP-3860.
 SRC_SIZES ?= $(wildcard src/*.sol src/*/*.sol)
+# The testnet deployer's public address. Forge deploys the hook's linked libraries before the script's broadcast
+# starts, so it must be told the sender; the key itself is read from PRIVATE_KEY in .env at broadcast time.
+DEPLOYER ?= 0x8efCCd76b373914eF30411E1b95b88800e328D48
+# Which demo step `make demo-sepolia` runs.
+DEMO_STEP ?= 1
 # Where `make mutate` writes its report; CI names one per mutated file.
 MUTATION_REPORT ?= reports/mutation.json
 
@@ -90,10 +95,10 @@ report: ## Regenerate docs/summary.json and README report tables
 gate: build test-fast ## The fast gate the Stop hook runs
 
 deploy-sepolia: ## HUMAN ONLY: deploy to Unichain Sepolia
-	forge script script/Deploy.s.sol --rpc-url unichain_sepolia --broadcast --verify
+	forge script script/Deploy.s.sol --rpc-url unichain_sepolia --sender $(DEPLOYER) --broadcast --verify
 
-demo-sepolia: ## HUMAN ONLY: run the six demo steps on Unichain Sepolia
-	forge script script/Demo.s.sol --rpc-url unichain_sepolia --broadcast
+demo-sepolia: ## HUMAN ONLY: one demo step on Unichain Sepolia: make demo-sepolia DEMO_STEP=1 (1 to 6, in order)
+	DEMO_STEP=$(DEMO_STEP) forge script script/Demo.s.sol --rpc-url unichain_sepolia --sender $(DEPLOYER) --broadcast --slow
 
 backtest: ## Corpus replay for the Impact section
 	python3 -I reference/backtest/run.py
