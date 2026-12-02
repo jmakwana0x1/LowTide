@@ -166,7 +166,7 @@ abstract contract LowtideFixture is Test {
         );
         params[1] = abi.encode(poolKey.currency0, poolKey.currency1);
         bytes memory actions = abi.encodePacked(uint8(Actions.MINT_POSITION), uint8(Actions.SETTLE_PAIR));
-        posm.modifyLiquidities(abi.encode(actions, params), block.number);
+        posm.modifyLiquidities(abi.encode(actions, params), block.timestamp);
     }
 
     /// @notice Removes all liquidity of a position, burns it, and takes both tokens back to this contract.
@@ -177,7 +177,7 @@ abstract contract LowtideFixture is Test {
         params[0] = abi.encode(tokenId, uint128(0), uint128(0), "");
         params[1] = abi.encode(poolKey.currency0, poolKey.currency1, address(this));
         bytes memory actions = abi.encodePacked(uint8(Actions.BURN_POSITION), uint8(Actions.TAKE_PAIR));
-        posm.modifyLiquidities(abi.encode(actions, params), block.number);
+        posm.modifyLiquidities(abi.encode(actions, params), block.timestamp);
     }
 
     /// @notice Swaps through `PoolSwapTest` with no price limit beyond the protocol bounds.
