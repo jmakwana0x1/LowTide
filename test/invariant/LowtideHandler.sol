@@ -5,9 +5,9 @@ import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Pool} from "@uniswap/v4-core/src/libraries/Pool.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
-import {Vm} from "forge-std/Vm.sol";
 
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Position as V4Position} from "@uniswap/v4-core/src/libraries/Position.sol";
@@ -29,6 +29,7 @@ import {
     POINTER_WORDS_PER_OPEN,
     Receipt as DepthReceipt
 } from "../../src/types/LowtideTypes.sol";
+import {BlockClock} from "../utils/BlockClock.sol";
 import {Books} from "../utils/Books.sol";
 import {ReferenceLedger} from "../utils/ReferenceLedger.sol";
 
@@ -220,8 +221,11 @@ contract LowtideHandler is Books, ReferenceLedger {
     mapping(bytes32 key => uint256 index) public queueIndexOf;
     /// @notice Each tracked position's receipt as last observed, for E-01.
     mapping(bytes32 key => DepthReceipt receipt) internal lastReceipt;
+    /// @notice Reads the block number fresh on every engine (`_now`).
+    BlockClock internal clock;
 
     constructor() {
+        clock = new BlockClock();
         setUp();
         _newRegisteredPool(DEFAULT_BAND_BPS, DEFAULT_TICK_SPACING, SQRT_PRICE_1_1);
         _thinAsk();
@@ -232,7 +236,7 @@ contract LowtideHandler is Books, ReferenceLedger {
         // Seed one surcharged swap in a ring-active block, through the same checks as any trade, so every run starts
         // with nonzero custody, S and V: a run whose LPs refill the ask before any swap would otherwise check C-03
         // only against zeros.
-        vm.roll(vm.getBlockNumber() + 1);
+        vm.roll(_now() + 1);
         _trade(false, -SEED_SWAP);
     }
 
@@ -303,7 +307,7 @@ contract LowtideHandler is Books, ReferenceLedger {
         uint256 n = bound(split, 1, MAX_SPOOF_PARTS);
         // The other liquidity actions stop MAX_SPOOF_PARTS short of both caps, so a spoof always fits once.
         if (positions.length + n > MAX_POSITIONS || tracked.length + n > MAX_TRACKED) return;
-        vm.roll(vm.getBlockNumber() + 1);
+        vm.roll(_now() + 1);
         ghost_rolls++;
         (, int24 tick,,) = manager.getSlot0(bookId);
         int24 sp = bookKey.tickSpacing;
@@ -320,7 +324,7 @@ contract LowtideHandler is Books, ReferenceLedger {
         }
         _observeOpen();
         if (positions.length != first + n) return;
-        vm.roll(vm.getBlockNumber() + 1);
+        vm.roll(_now() + 1);
         ghost_rolls++;
         uint256 gross = bound(seed >> 128, 1e18, MAX_SPOOF_SWAP);
         // A third of the spoofs swap first; a third remove first, as the block's first call, so the refund sees no
@@ -341,7 +345,7 @@ contract LowtideHandler is Books, ReferenceLedger {
                 back[k] += later[k];
             }
         }
-        BlockRecord memory rec = hook.blockRecordOf(bookId, vm.getBlockNumber());
+        BlockRecord memory rec = hook.blockRecordOf(bookId, _now());
         (uint256 saved, uint256 joint) = _spoofTerms(rec, lower, each * uint128(n));
         // The spoofer's swap can cross its range, so part of what it pays back is taken in token0; it is valued in
         // token1 at the block's open price, rounded down, against the check.
@@ -376,7 +380,7 @@ contract LowtideHandler is Books, ReferenceLedger {
     function _seedSpoof() internal {
         if (spoofSeeded) return;
         spoofSeeded = true;
-        this.spoofer(uint256(keccak256(abi.encode(vm.getBlockNumber(), "spoof"))), 2);
+        this.spoofer(uint256(keccak256(abi.encode(_now(), "spoof"))), 2);
     }
 
     /// @notice X-02's saving and X-06's joint share for one spoof, from the ring record of the block it swapped in.
@@ -395,7 +399,7 @@ contract LowtideHandler is Books, ReferenceLedger {
         view
         returns (uint256 saved, uint256 joint)
     {
-        if (rec.blockNumber != vm.getBlockNumber() || rec.flags & FLAG_EXACT_ASK == 0) return (0, 0);
+        if (rec.blockNumber != _now() || rec.flags & FLAG_EXACT_ASK == 0) return (0, 0);
         (, uint160 eAsk) = BandEdges._bandEdges(rec.sqrtPriceX96, DEFAULT_BAND_BPS);
         uint160 sl = TickMath.getSqrtPriceAtTick(lower);
         uint160 su = TickMath.getSqrtPriceAtTick(lower + JIT_SPACINGS * bookKey.tickSpacing);
@@ -441,9 +445,9 @@ contract LowtideHandler is Books, ReferenceLedger {
         if (positions.length == 0) return;
         uint256 index = seed % positions.length;
         bytes32 key = _positionKey(positions[index]);
-        vm.roll(vm.getBlockNumber() + 1);
+        vm.roll(_now() + 1);
         ghost_rolls++;
-        if (vm.getBlockNumber() - _addBlockOf(key) < DEFAULT_MIN_STAY_BLOCKS) return;
+        if (_now() - _addBlockOf(key) < DEFAULT_MIN_STAY_BLOCKS) return;
         _captureOpenStats();
         _removeTracked(index);
         _observeOpen();
@@ -541,16 +545,20 @@ contract LowtideHandler is Books, ReferenceLedger {
     function _removeTracked(uint256 index) internal {
         bytes32 key = _positionKey(positions[index]);
         uint256 addBlock = _addBlockOf(key);
-        bool young = vm.getBlockNumber() - addBlock < DEFAULT_MIN_STAY_BLOCKS;
+        bool young = _now() - addBlock < DEFAULT_MIN_STAY_BLOCKS;
         uint256 c0 = manager.balanceOf(address(hook), bookKey.currency0.toId());
         uint256 c1 = manager.balanceOf(address(hook), bookKey.currency1.toId());
-        vm.recordLogs();
+        DepthReceipt memory before = hook.receiptOf(bookId, key);
         try this.lpRemove(index) {
             uint256 t0 = manager.balanceOf(address(hook), bookKey.currency0.toId()) - c0;
             uint256 t1 = manager.balanceOf(address(hook), bookKey.currency1.toId()) - c1;
-            Vm.Log[] memory logs = vm.getRecordedLogs();
-            (uint256 p0, uint256 p1) = _forfeitPots(logs);
-            (lastExitRefund0, lastExitRefund1) = _refunds(logs);
+            DepthReceipt memory after_ = hook.receiptOf(bookId, key);
+            // The receipt's cumulative refunded and forfeited fields grow by exactly this removal's ExitPriced amounts
+            // (SPEC 9), which every engine can read; recorded logs are Foundry only.
+            (lastExitRefund0, lastExitRefund1) =
+            (after_.refunded0 - before.refunded0, after_.refunded1 - before.refunded1);
+            uint256 p0 = lastExitRefund0 + after_.forfeited0 - before.forfeited0;
+            uint256 p1 = lastExitRefund1 + after_.forfeited1 - before.forfeited1;
             (lastExitPot0, lastExitPot1) = (p0, p1);
             (ghost_taken0, ghost_taken1, ghost_pot0, ghost_pot1) =
             (ghost_taken0 + t0, ghost_taken1 + t1, ghost_pot0 + p0, ghost_pot1 + p1);
@@ -564,37 +572,6 @@ contract LowtideHandler is Books, ReferenceLedger {
         } catch (bytes memory reason) {
             ghost_lpFailures++;
             ghost_lastLpRevert = reason;
-        }
-    }
-
-    /// @notice The refunds of the `ExitPriced` events in `logs`, per currency taken.
-    /// @param logs Recorded logs.
-    /// @return r0 Refund taken in token0.
-    /// @return r1 Refund taken in token1.
-    function _refunds(Vm.Log[] memory logs) internal view returns (uint256 r0, uint256 r1) {
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter != address(hook) || logs[i].topics[0] != ILowtide.ExitPriced.selector) {
-                continue;
-            }
-            (, uint256 a0, uint256 a1,,) =
-                abi.decode(logs[i].data, (uint128, uint256, uint256, uint256, uint256));
-            (r0, r1) = (r0 + a0, r1 + a1);
-        }
-    }
-
-    /// @notice What the `ExitPriced` events in `logs` add to `S`: refunds plus forfeits, per currency.
-    /// @param logs Recorded logs.
-    /// @return p0 Refunds and forfeits, in token0.
-    /// @return p1 Refunds and forfeits, in token1.
-    function _forfeitPots(Vm.Log[] memory logs) internal view returns (uint256 p0, uint256 p1) {
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter != address(hook) || logs[i].topics[0] != ILowtide.ExitPriced.selector) {
-                continue;
-            }
-            // Refunds and forfeits both join S in the currency collected (SPEC 8.2, 8.3).
-            (, uint256 r0, uint256 r1, uint256 f0, uint256 f1) =
-                abi.decode(logs[i].data, (uint128, uint256, uint256, uint256, uint256));
-            (p0, p1) = (p0 + r0 + f0, p1 + r1 + f1);
         }
     }
 
@@ -837,7 +814,6 @@ contract LowtideHandler is Books, ReferenceLedger {
         uint256 claimsBefore = manager.balanceOf(address(hook), cin.toId());
         uint256 volumeBefore = _ringVolume(zeroForOne);
         uint256 feesBefore = _ringFees(zeroForOne);
-        vm.recordLogs();
         try swapRouter.swap(
             bookKey,
             SwapParams({
@@ -847,9 +823,11 @@ contract LowtideHandler is Books, ReferenceLedger {
             }),
             PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
             ""
+        ) returns (
+            BalanceDelta delta
         ) {
             uint256 fee = manager.balanceOf(address(hook), cin.toId()) - claimsBefore;
-            uint256 poolIn = _poolInput(vm.getRecordedLogs(), zeroForOne);
+            uint256 poolIn = _poolInput(delta, zeroForOne, fee);
             _checkFee(zeroForOne, amountSpecified, fee, poolIn);
             _checkVolume(zeroForOne, volumeBefore, poolIn);
             _checkRingFees(zeroForOne, feesBefore, fee);
@@ -906,8 +884,8 @@ contract LowtideHandler is Books, ReferenceLedger {
     /// @param volumeBefore `V` on that side before the swap, zero when the slot held no record for this block.
     /// @param poolIn The pool's input, in the input currency.
     function _checkVolume(bool zeroForOne, uint256 volumeBefore, uint256 poolIn) internal {
-        BlockRecord memory rec = hook.blockRecordOf(bookId, vm.getBlockNumber());
-        if (rec.blockNumber != vm.getBlockNumber()) return;
+        BlockRecord memory rec = hook.blockRecordOf(bookId, _now());
+        if (rec.blockNumber != _now()) return;
         ghost_volumeChecks++;
         if (_ringVolume(zeroForOne) != volumeBefore + poolIn) ghost_volumeMismatches++;
     }
@@ -918,8 +896,8 @@ contract LowtideHandler is Books, ReferenceLedger {
     /// @param feesBefore `F` on that side before the swap, zero when the slot held no record for this block.
     /// @param fee The fee observed from the hook's claims, in the input currency.
     function _checkRingFees(bool zeroForOne, uint256 feesBefore, uint256 fee) internal {
-        BlockRecord memory rec = hook.blockRecordOf(bookId, vm.getBlockNumber());
-        if (rec.blockNumber != vm.getBlockNumber()) return;
+        BlockRecord memory rec = hook.blockRecordOf(bookId, _now());
+        if (rec.blockNumber != _now()) return;
         if (_ringFees(zeroForOne) != feesBefore + fee) ghost_ringFeeMismatches++;
     }
 
@@ -927,7 +905,7 @@ contract LowtideHandler is Books, ReferenceLedger {
     /// @param zeroForOne True for the bid side.
     /// @return `F`, in the side's input currency.
     function _ringFees(bool zeroForOne) internal view returns (uint256) {
-        BlockRecord memory rec = hook.blockRecordOf(bookId, vm.getBlockNumber());
+        BlockRecord memory rec = hook.blockRecordOf(bookId, _now());
         return zeroForOne ? rec.feesBid : rec.feesAsk;
     }
 
@@ -935,7 +913,7 @@ contract LowtideHandler is Books, ReferenceLedger {
     /// @param zeroForOne True for the bid side.
     /// @return `V`, in the side's input currency.
     function _ringVolume(bool zeroForOne) internal view returns (uint256) {
-        BlockRecord memory rec = hook.blockRecordOf(bookId, vm.getBlockNumber());
+        BlockRecord memory rec = hook.blockRecordOf(bookId, _now());
         return zeroForOne ? rec.volumeBid : rec.volumeAsk;
     }
 
@@ -1004,7 +982,7 @@ contract LowtideHandler is Books, ReferenceLedger {
 
     /// @notice Before a block's first hook call, captures its walk steps and in-band position counts per side.
     function _captureOpenStats() internal {
-        uint256 b = vm.getBlockNumber();
+        uint256 b = _now();
         if (hook.openOf(bookId).blockNumber == b || pendingStatsBlock == b) return;
         (uint160 eBid, uint160 eAsk) = _edges(DEFAULT_BAND_BPS);
         pendingStats = OpenStats({
@@ -1045,21 +1023,24 @@ contract LowtideHandler is Books, ReferenceLedger {
             && selector != IPoolManager.SwapAmountCannotBeZero.selector;
     }
 
-    /// @notice The input the pool's own swap took, from the PoolManager's `Swap` event.
-    /// @param logs The recorded logs of one swap.
-    /// @param zeroForOne The swap's direction.
-    /// @return The pool's input, in the input currency; zero when no `Swap` event was found.
-    function _poolInput(Vm.Log[] memory logs, bool zeroForOne) internal view returns (uint256) {
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter != address(manager) || logs[i].topics[0] != IPoolManager.Swap.selector) {
-                continue;
-            }
-            (int128 amount0, int128 amount1,,,,) =
-                abi.decode(logs[i].data, (int128, int128, uint160, uint128, int24, uint24));
-            int128 input = zeroForOne ? amount0 : amount1;
-            return input < 0 ? uint256(uint128(-input)) : 0;
-        }
-        return 0;
+    /// @notice What the pool itself swapped in the input currency: the swapper's input less the hook's fee.
+    /// @dev The swapper pays the pool's input plus the fee, whether the hook took the fee before the swap (exact input,
+    ///      `beforeSwapReturnDelta`) or added it after (exact output, `afterSwapReturnDelta`), so this equals the
+    ///      `Swap` event's input amount and needs no recorded logs, which only Foundry has.
+    /// @param delta The swapper's balance delta, as `PoolSwapTest.swap` returns it.
+    /// @param zeroForOne True for a bid-side swap (token0 in).
+    /// @param fee The hook's fee on this swap, in the input currency.
+    /// @return The pool's input, in the input currency.
+    function _poolInput(BalanceDelta delta, bool zeroForOne, uint256 fee) internal pure returns (uint256) {
+        int128 paid = zeroForOne ? delta.amount0() : delta.amount1();
+        if (paid >= 0) return 0;
+        return uint256(uint128(-paid)) - fee;
+    }
+
+    /// @notice The current block number, through `clock` (see `BlockClock`).
+    /// @return The block number.
+    function _now() internal view returns (uint256) {
+        return clock.number();
     }
 
     /// @notice SPEC 6.1 written out: `ceil(A * r / (PIPS + r))`, waived to zero when it would consume all of `A`.

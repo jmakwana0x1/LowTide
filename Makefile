@@ -8,11 +8,14 @@ export PATH := $(HOME)/.foundry/bin:$(HOME)/.local/bin:$(PATH)
 HALMOS_VERSION ?= 0.3.3
 # forge --mutate takes files, not directories.
 SRC_MUTATE ?= $(wildcard src/libraries/*.sol) src/LowtideHook.sol
-# Parallel mutant builds; 0 uses every core. On a 4 GB machine parallel via-IR builds run out of memory, so set 1.
-MUTATION_JOBS ?= 0
+# Parallel mutant builds. Each one is a via-IR compile: with every core (0) a CI runner ran out of memory and was
+# killed (exit 143), so CI uses 2 per runner and splits the files across runners. On a 4 GB machine set 1.
+MUTATION_JOBS ?= 2
+# Where `make mutate` writes its report; CI names one per mutated file.
+MUTATION_REPORT ?= reports/mutation.json
 
 .PHONY: help bootstrap build fmt test test-fast ci invariant diff halmos halmos-ledger halmos-all echidna medusa \
-        fuzz-all mutate coverage gas gas-check static report gate deploy-sepolia demo-sepolia backtest
+        fuzz-all recon mutate coverage gas gas-check static report gate deploy-sepolia demo-sepolia backtest
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -28,8 +31,11 @@ build: ## Compile with sizes
 fmt: ## Format and check
 	forge fmt && forge fmt --check
 
-test: ## Default suite: unit, fuzz, short invariants (differential and fork suites need their own profiles)
-	forge test --no-match-path 'test/{diff,fork}/**'
+test: ## Default suite: unit, fuzz, short invariants (differential, fork and Chimera suites have their own targets)
+	forge test --no-match-path 'test/{diff,fork,recon}/**'
+
+recon: ## The Chimera properties as Foundry invariants (CryticToFoundry), the third engine beside Echidna and Medusa
+	forge test --match-contract CryticToFoundry
 
 test-fast: ## Unit and fuzz only (used by the Stop hook)
 	forge test --no-match-path 'test/{invariant,recon,diff,fork}/**'
@@ -57,11 +63,11 @@ echidna: ## Chimera properties on Echidna
 medusa: ## Chimera properties on Medusa
 	medusa fuzz
 
-fuzz-all: invariant echidna medusa ## Every stateful engine on the same properties
+fuzz-all: invariant recon echidna medusa ## Every stateful engine on the same properties
 
 mutate: ## Native mutation testing under the shallow-invariant profile; writes reports/mutation.json
 	mkdir -p reports
-	FOUNDRY_PROFILE=mutation forge test --no-match-path 'test/{diff,fork}/**' --mutate $(SRC_MUTATE) --mutation-jobs $(MUTATION_JOBS) --json > reports/mutation.json
+	FOUNDRY_PROFILE=mutation forge test --no-match-path 'test/{diff,fork,recon}/**' --mutate $(SRC_MUTATE) --mutation-jobs $(MUTATION_JOBS) --json > $(MUTATION_REPORT)
 
 coverage: ## Line and branch coverage
 	forge coverage --report lcov --report summary

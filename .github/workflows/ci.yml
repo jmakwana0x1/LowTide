@@ -113,6 +113,9 @@ jobs:
         with: { go-version: "1.22" }
       - uses: foundry-rs/foundry-toolchain@v1
         with: { version: "${{ env.FOUNDRY_VERSION }}" }
+      # The Chimera properties under Foundry first: the same targets and assertions Echidna and Medusa run.
+      - if: hashFiles('test/recon/**') != ''
+        run: make recon
       - if: hashFiles('test/recon/**') != ''
         run: pip install crytic-compile
       - if: hashFiles('test/recon/**') != ''
@@ -123,21 +126,36 @@ jobs:
           files: .
           contract: CryticTester
           config: echidna.yaml
-          crytic-args: --foundry-compile-all
+          # Same links as echidna.yaml: the action passes these and they replace the config's cryticArgs.
+          crytic-args: "--foundry-compile-all --compile-libraries=(BandMeter,0xf01),(BlockOpen,0xf02),(EntryLog,0xf03),(ExitPricing,0xf04),(GhostBook,0xf05),(PositionLedger,0xf06)"
       - if: hashFiles('test/recon/**') != ''
         run: medusa fuzz --timeout 3000
 
   mutation:
-    name: mutation testing
+    name: mutation testing (${{ matrix.file }})
     # Every push runs every engine: the repository is public, so CI minutes are not limited.
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 350
+    # One runner per mutated file, two mutant builds at a time: with every core on one runner the via-IR builds ran
+    # out of memory and the runner killed the job (exit 143, run 46815019322).
+    strategy:
+      fail-fast: false
+      matrix:
+        file:
+          [BandEdges, BandMeter, BlockOpen, EntryLog, ExitPricing, GhostBook, PositionLedger, RateCurve, Withheld]
+        include:
+          - file: LowtideHook
+            path: src/LowtideHook.sol
     steps:
       - uses: actions/checkout@v4
         with: { submodules: recursive }
       - uses: foundry-rs/foundry-toolchain@v1
         with: { version: "${{ env.FOUNDRY_VERSION }}" }
-      - run: make mutate
+      - run: >-
+          make mutate MUTATION_JOBS=2
+          SRC_MUTATE=${{ matrix.path || format('src/libraries/{0}.sol', matrix.file) }}
+          MUTATION_REPORT=reports/mutation-${{ matrix.file }}.json
       - uses: actions/upload-artifact@v4
-        with: { name: mutation-report, path: reports/mutation.json }
+        if: always()
+        with: { name: "mutation-${{ matrix.file }}", path: "reports/mutation-${{ matrix.file }}.json" }

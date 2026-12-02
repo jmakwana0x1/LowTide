@@ -1,4 +1,6 @@
-# Echidna configuration for the Chimera suite in test/recon/. Same properties as the Foundry invariants.
+# Echidna configuration for the Chimera suite in test/recon/. Same properties as the Foundry invariants (TESTING 4.3).
+# The hook reaches six linked libraries by delegatecall (ADR-016): Echidna deploys each at a fixed address and
+# crytic-compile links the hook to those addresses.
 testMode: assertion
 testLimit: 100000
 seqLen: 100
@@ -8,4 +10,15 @@ coverage: true
 deployer: "0x10000"
 sender: ["0x10000", "0x20000", "0x30000"]
 allContracts: false
-cryticArgs: ["--foundry-compile-all"]
+# The PositionManager each handler deploys is above EIP-170, and handler actions settle and price exits in one call.
+codeSize: 0xffffffff
+testMaxGas: 1000000000
+propMaxGas: 1000000000
+deployContracts:
+  - ["0xf01", "BandMeter"]
+  - ["0xf02", "BlockOpen"]
+  - ["0xf03", "EntryLog"]
+  - ["0xf04", "ExitPricing"]
+  - ["0xf05", "GhostBook"]
+  - ["0xf06", "PositionLedger"]
+cryticArgs: ["--foundry-compile-all", "--compile-libraries=(BandMeter,0xf01),(BlockOpen,0xf02),(EntryLog,0xf03),(ExitPricing,0xf04),(GhostBook,0xf05),(PositionLedger,0xf06)"]
