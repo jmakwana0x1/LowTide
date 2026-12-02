@@ -1,15 +1,8 @@
 name: mutation
 
-# Mutation testing reruns the unit and fuzz suites once per mutant, one runner per file, for hours. It runs only when
-# what it measures changes: the mutated sources or the suites that kill mutants. CI fixes elsewhere do not restart it.
+# Mutation testing reruns the unit and fuzz suites once per mutant, one runner per file, for hours.
+# By hand only: one via-IR rebuild per mutant does not fit CI limits until mutants are sampled (docs/MUTATION.md).
 on:
-  push:
-    branches: [main]
-    paths:
-      - "src/**"
-      - "test/unit/**"
-      - "test/fuzz/**"
-      - "test/utils/**"
   workflow_dispatch:
 
 permissions:

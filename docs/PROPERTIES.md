@@ -91,7 +91,7 @@ Every rule in `docs/SPEC.md` is a numbered property here. Every property has at 
 | ID | Property | Engines | Test | Phase |
 |---|---|---|---|---|
 | G-01 | Every gas path has a snapshot, the walk never exceeds `2 * MAX_WALK_STEPS` steps, young-pointer crossings are published as their own row (`firstCallPointerCrossings`, and `firstCallCrossingCapped` at `POINTER_CROSSINGS_PER_OPEN`), and `forge snapshot --check` passes. | G | `test/gas/*.t.sol` | 2 onward |
-| G-02 | The mutation score on `src/` meets the target in `docs/TESTING.md`, and every survivor is triaged in `docs/MUTATION.md`. | M | `make mutate` | 6 |
+| G-02 | The mutation score on `src/` meets the target in `docs/TESTING.md`, and every survivor is triaged in `docs/MUTATION.md`. | M | `make mutate` | 6. Open: not measured, since one full via-IR rebuild per mutant exceeds the 30-second mutant limit and most files exceed GitHub's six-hour job limit (`docs/MUTATION.md`). Next step: sampling mutants per file. |
 
 ## Property to threat map
 
