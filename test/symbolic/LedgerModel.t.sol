@@ -11,8 +11,9 @@ import {PositionLedger} from "../../src/libraries/PositionLedger.sol";
 /// @notice The ledger half of D-01 as a state machine: each `close` appends one entry with symbolic surcharge `S` and
 ///         depth `D`, split between two positions whose contributions sum to `D`, and pays each its earning.
 /// @dev Uses the hook's own formulas: `EntryLog.entryRate` for `w = floor(S * 2^96 / D)` and `PositionLedger.earning`
-///      for `floor(c * w / 2^96)` (SPEC 3 step 1, 7.1, 13). Amounts are 16-bit, as in the other symbolic tests, so the solver closes; they keep `D < 2^96`, the case the dust bound needs, and the
-///      handler invariants carry the full domain (D-01, D-05).
+///      for `floor(c * w / 2^96)` (SPEC 3 step 1, 7.1, 13). Amounts are 16-bit, as in the other symbolic tests, so
+///      the solver closes; they keep `D < 2^96`, the case the dust bound needs, and the handler invariants carry the
+///      full domain (D-01, D-05).
 contract Ledger {
     /// @notice Surcharge collected over every entry.
     uint256 public totalSurcharge;
@@ -39,7 +40,8 @@ contract Ledger {
 ///         than was collected, and the dust left is at most two units per entry, one per position's floor.
 /// @dev `make halmos-ledger` (`--match-contract LedgerModel --function invariant_ --invariant-depth 2`). Two
 ///      positions partition each entry's depth exactly, so the dust bound is tight: `w` floors once and each earning
-///      floors once, and `D * floor(S * 2^96 / D) / 2^96 > S - 1` for `D < 2^96`. With 64-bit amounts both invariants timed out (run 46870689288).
+///      floors once, and `D * floor(S * 2^96 / D) / 2^96 > S - 1` for `D < 2^96`. With 64-bit amounts both
+///      invariants timed out (run 46870689288).
 contract LedgerModel is SymTest, Test {
     /// @notice The model under test.
     Ledger internal ledger;
