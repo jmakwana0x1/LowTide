@@ -44,6 +44,8 @@ LOWTIDE makes executable depth the unit of both price and pay. At the first hook
 
 ## For judges and AI reviewers
 
+**Want everything in one place, or reviewing with a model? Read [docs/DEEP_DIVE.md](docs/DEEP_DIVE.md).** It is the whole project in one file: the mechanism with its formulas and worked numbers, every attack and the property that stops it, the live demo's money down to the base unit, how it was tested and what testing found, prior art and credits, known limits, and the questions a judge would ask. Its tables come from `make report`, like the ones here.
+
 This file is written to be checked rather than believed. Each claim in the [Claims Ledger](#claims-ledger) has a property ID, a commit-pinned test and the command that reruns it. The tables marked as generated come from `make report`, which fails if a test is missing, and the backtest fails if its data stops reproducing. Machine-readable copies: [docs/claims.json](docs/claims.json), [docs/summary.json](docs/summary.json), [deployments/unichain-sepolia.json](deployments/unichain-sepolia.json) and [llms.txt](llms.txt).
 
 ### The UHI11 rubric, and where LOWTIDE answers it
@@ -64,6 +66,7 @@ This file is written to be checked rather than believed. Each claim in the [Clai
 3. [Live on Unichain Sepolia](#live-on-unichain-sepolia): six demo steps, every transaction linked.
 4. [How deeply it is tested](#how-deeply-it-is-tested), then the [Claims Ledger](#claims-ledger).
 5. [docs/SPEC.md](docs/SPEC.md) for the normative rules and [docs/PROPERTIES.md](docs/PROPERTIES.md) for every property and its tests.
+6. [docs/DEEP_DIVE.md](docs/DEEP_DIVE.md) for all of it in one file, with every formula worked through.
 
 ## Why
 
@@ -303,6 +306,7 @@ The engines and reviews found real problems, and each was fixed spec first, with
 - **A few dust ticks could stall the young-depth pointer.** Fix: the pointer budgets bitmap words and tick crossings separately (SPEC 1.1.22, X-07); `test_X07_denseWordDoesNotLag` fails under the old count.
 - **An incentive window could hide a young exit that paid nothing back.** Fix: receipts count young exits, and `ReceiptGatedIncentives` voids such windows (SPEC 1.1.22, E-04).
 - **Slither flagged a reentrancy path in `ReceiptGatedIncentives`.** Fix: both writers are non-reentrant (SPEC 1.1.24); `test_E04_providerCannotReenter` uses a hostile receipt provider.
+- **Medusa broke the exact form of R-04** (CI run 46917207242). An aged withdrawal at a band emptied to rounding dust moved the next open's rate from 9,999 to 10,000 pips: a depth of 1 left by rounding up, against a withheld credit floored to 0. The code was right and the property was stated too strongly, so R-04 now states the bound the M-04 gap allows, at most 1 pip at any realistic target (SPEC 1.1.25, 14.19). `test_R04_medusaCounterexample` replays Medusa's call sequence.
 - **Echidna exposed a fixture bug** that Foundry's defaults hid: a block number passed as a timestamp deadline.
 - **A full anvil rehearsal of the deploy** found two script bugs before anything went on chain: PositionManager deadlines without slack, and gas estimates that missed each block's open.
 
@@ -360,24 +364,24 @@ Each claim has a property, a commit-pinned permalink to its test, and the comman
 <!-- report:begin claims -->
 | # | Claim | Property | Status | Evidence | Command |
 |---|---|---|---|---|---|
-| 1 | Measured depth equals the input the PoolManager itself charges to swap to the band edge, at zero tolerance. | M-01 | fuzzed | [`testDiff_M01_meterEqualsPoolSwap_ask`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/diff/MeterVsPool.t.sol#L57) | `make diff` |
-| 2 | Both band edges bracket the open price: proved by Halmos on low, mid and high price ranges, and fuzzed over the whole domain. | M-06 | proved | [`check_M06_edgesBracketPrice_mid`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/symbolic/BandSymbolic.t.sol#L81) | `make halmos` |
-| 3 | The rate is zero at or above the threshold and follows the ramp below it: proved by Halmos for every config in the SPEC 2.1 ranges on 16-bit depths, and fuzzed over the whole domain. | R-01 | proved | [`check_R01_zeroAtOrAboveThreshold`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/symbolic/RateSymbolic.t.sol#L41) | `make halmos` |
-| 4 | An aged withdrawal does not switch the surcharge on: at the next open, before decay, priced depth moves by less than the M-04 rounding gap, which raises the rate by at most 1 pip at any realistic target (SPEC 14.19). | R-04 | fuzzed | [`invariant_R04_withdrawalNeverRaisesRate`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/invariant/LowtideInvariants.t.sol#L193) | `make invariant` |
-| 5 | Adding and removing liquidity, even in one block, cannot erase withheld depth. | R-05 | unit | [`test_R05_flashAddKeepsWithheld`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/unit/Exit.t.sol#L176) | `forge test --match-test test_R05_flashAddKeepsWithheld` |
-| 6 | Only a side whose depth is short of its target pays a surcharge. | C-01 | fuzzed | [`invariant_C01_onlyShortSidePays`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/invariant/LowtideInvariants.t.sol#L41) | `make invariant` |
-| 7 | Per currency, collected equals claimed plus owed plus pending plus open plus dust, with the dust bounded. | D-01 | fuzzed | [`invariant_D01_conservation`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/invariant/LowtideInvariants.t.sol#L92) | `make invariant` |
-| 8 | The hook's claims always cover what it owes. | D-02 | fuzzed | [`property_D02_solvency`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/recon/Properties.sol#L120) | `make recon` |
-| 9 | Liquidity added and removed within one block earns nothing. | D-03 | fuzzed | [`invariant_D03_presentAtOpen`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/invariant/LowtideInvariants.t.sol#L120) | `make invariant` |
-| 10 | Every position's earnings equal a brute-force reference over entries and segments. | D-05 | fuzzed | [`invariant_D05_matchesOracle`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/invariant/LowtideInvariants.t.sol#L126) | `make invariant` |
-| 11 | Spoofing never profits: a spoofer's saving never exceeds what its exit pays back, within one base unit of rounding per swap and per block. | X-02 | fuzzed | [`invariant_X02_spoofNeverProfits`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/invariant/LowtideInvariants.t.sol#L154) | `make invariant` |
-| 12 | Removing liquidity older than k blocks never pays a refund or a forfeit. | X-03 | fuzzed | [`invariant_X03_agedExitsFree`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/invariant/LowtideInvariants.t.sol#L142) | `make invariant` |
-| 13 | Every receipt field only grows. | E-01 | fuzzed | [`invariant_E01_receiptsMonotone`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/invariant/LowtideInvariants.t.sol#L175) | `make invariant` |
-| 14 | ReceiptGatedIncentives pays the formula on a clean window and nothing on a window with a refund, forfeit, shortfall withdrawal or young exit. | E-04 | unit | [`test_E04_gatedByReceipt`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/unit/Incentives.t.sol#L76) | `forge test --match-test test_E04_gatedByReceipt` |
-| 15 | On a fork of Unichain Sepolia with the real v4 contracts, the demo's incentive step pays LP A and pays LP B nothing. | E-04 | demo | [`test_E04_demoIncentivesGated`](https://github.com/jmakwana0x1/LowTide/blob/df2e352e137c40617c0549a7f703aad6b62fe154/test/fork/UnichainSepolia.t.sol#L133) | `forge test --match-path test/fork/UnichainSepolia.t.sol` |
+| 1 | Measured depth equals the input the PoolManager itself charges to swap to the band edge, at zero tolerance. | M-01 | fuzzed | [`testDiff_M01_meterEqualsPoolSwap_ask`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/diff/MeterVsPool.t.sol#L57) | `make diff` |
+| 2 | Both band edges bracket the open price: proved by Halmos on low, mid and high price ranges, and fuzzed over the whole domain. | M-06 | proved | [`check_M06_edgesBracketPrice_mid`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/symbolic/BandSymbolic.t.sol#L81) | `make halmos` |
+| 3 | The rate is zero at or above the threshold and follows the ramp below it: proved by Halmos for every config in the SPEC 2.1 ranges on 16-bit depths, and fuzzed over the whole domain. | R-01 | proved | [`check_R01_zeroAtOrAboveThreshold`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/symbolic/RateSymbolic.t.sol#L41) | `make halmos` |
+| 4 | An aged withdrawal does not switch the surcharge on: at the next open, before decay, priced depth moves by less than the M-04 rounding gap, which raises the rate by at most 1 pip at any realistic target (SPEC 14.19). | R-04 | fuzzed | [`invariant_R04_withdrawalNeverRaisesRate`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/invariant/LowtideInvariants.t.sol#L193) | `make invariant` |
+| 5 | Adding and removing liquidity, even in one block, cannot erase withheld depth. | R-05 | unit | [`test_R05_flashAddKeepsWithheld`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/unit/Exit.t.sol#L176) | `forge test --match-test test_R05_flashAddKeepsWithheld` |
+| 6 | Only a side whose depth is short of its target pays a surcharge. | C-01 | fuzzed | [`invariant_C01_onlyShortSidePays`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/invariant/LowtideInvariants.t.sol#L41) | `make invariant` |
+| 7 | Per currency, collected equals claimed plus owed plus pending plus open plus dust, with the dust bounded. | D-01 | fuzzed | [`invariant_D01_conservation`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/invariant/LowtideInvariants.t.sol#L92) | `make invariant` |
+| 8 | The hook's claims always cover what it owes. | D-02 | fuzzed | [`property_D02_solvency`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/recon/Properties.sol#L120) | `make recon` |
+| 9 | Liquidity added and removed within one block earns nothing. | D-03 | fuzzed | [`invariant_D03_presentAtOpen`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/invariant/LowtideInvariants.t.sol#L120) | `make invariant` |
+| 10 | Every position's earnings equal a brute-force reference over entries and segments. | D-05 | fuzzed | [`invariant_D05_matchesOracle`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/invariant/LowtideInvariants.t.sol#L126) | `make invariant` |
+| 11 | Spoofing never profits: a spoofer's saving never exceeds what its exit pays back, within one base unit of rounding per swap and per block. | X-02 | fuzzed | [`invariant_X02_spoofNeverProfits`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/invariant/LowtideInvariants.t.sol#L154) | `make invariant` |
+| 12 | Removing liquidity older than k blocks never pays a refund or a forfeit. | X-03 | fuzzed | [`invariant_X03_agedExitsFree`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/invariant/LowtideInvariants.t.sol#L142) | `make invariant` |
+| 13 | Every receipt field only grows. | E-01 | fuzzed | [`invariant_E01_receiptsMonotone`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/invariant/LowtideInvariants.t.sol#L175) | `make invariant` |
+| 14 | ReceiptGatedIncentives pays the formula on a clean window and nothing on a window with a refund, forfeit, shortfall withdrawal or young exit. | E-04 | unit | [`test_E04_gatedByReceipt`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/unit/Incentives.t.sol#L76) | `forge test --match-test test_E04_gatedByReceipt` |
+| 15 | On a fork of Unichain Sepolia with the real v4 contracts, the demo's incentive step pays LP A and pays LP B nothing. | E-04 | demo | [`test_E04_demoIncentivesGated`](https://github.com/jmakwana0x1/LowTide/blob/9b3b9b4a675af190c7d0cb591c309d3eda218ccf/test/fork/UnichainSepolia.t.sol#L133) | `forge test --match-path test/fork/UnichainSepolia.t.sol` |
 | 16 | The mutation score on src/ meets the target. | G-02 | open | none yet | `make mutate` |
 
-Permalinks are pinned to commit `df2e352`. Statuses: proved (Halmos), fuzzed (invariant, fuzz, differential or Chimera), unit, demo (fork test of the live demo), open (not backed yet). Every property is defined in [docs/PROPERTIES.md](docs/PROPERTIES.md).
+Permalinks are pinned to commit `9b3b9b4`. Statuses: proved (Halmos), fuzzed (invariant, fuzz, differential or Chimera), unit, demo (fork test of the live demo), open (not backed yet). Every property is defined in [docs/PROPERTIES.md](docs/PROPERTIES.md).
 <!-- report:end claims -->
 
 ## Where to look in the code
@@ -517,6 +521,7 @@ Measured by `make gas` with `vm.startSnapshotGas` around exactly the call named,
 
 | Document | What it holds |
 |---|---|
+| [DEEP_DIVE.md](docs/DEEP_DIVE.md) | The whole project in one file for reviewers and models: formulas with worked numbers, attacks, the demo's money ledger, tests and findings, prior art, limits and judge questions. Tables generated by `make report`. |
 | [SPEC.md](docs/SPEC.md) | The mechanism, formulas, permissions, rounding table and known limitations. Normative. |
 | [PROPERTIES.md](docs/PROPERTIES.md) | Every rule as a numbered property, with its engines and test names. |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Where each part of the spec lives, storage layout, call flows. |

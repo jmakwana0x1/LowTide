@@ -92,7 +92,7 @@ gas-check: ## Fail on gas regressions
 static: ## Slither (Aderyn was retired upstream, ADR-017)
 	slither . --config-file slither.config.json
 
-report: ## Regenerate docs/summary.json and README report tables
+report: ## Regenerate docs/summary.json and the report tables in README.md and docs/DEEP_DIVE.md
 	python3 -I reference/tools/make_report.py
 
 gate: build test-fast ## The fast gate the Stop hook runs

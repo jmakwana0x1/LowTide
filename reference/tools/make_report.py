@@ -1,8 +1,11 @@
-"""Regenerates the README's measured sections and docs/summary.json, so no number in the README is typed by hand.
+"""Regenerates the measured sections of README.md and docs/DEEP_DIVE.md, and docs/summary.json, so no number in
+either file is typed by hand.
 
-Reads gas from snapshots/*.json, counts tests per engine from the test sources by name prefix, renders the Claims
-Ledger from docs/claims.json with commit-pinned permalinks, and the deployments from deployments/. Writes between
-the `<!-- report:begin NAME -->` and `<!-- report:end NAME -->` markers in README.md. Standard library only; run with
+Reads gas from snapshots/*.json, counts tests per engine from the test sources by name prefix, counts the numbered
+properties per family in docs/PROPERTIES.md, renders the Claims Ledger from docs/claims.json with commit-pinned
+permalinks, the deployments from deployments/, and the demo and its money ledger from the committed broadcast
+records. Writes between the `<!-- report:begin NAME -->` and `<!-- report:end NAME -->` markers of each file in
+TARGETS that has them; a block a file does not mark is left out of that file. Standard library only; run with
 `python3 -I reference/tools/make_report.py` (`make report`). Exits nonzero when a claim's test is missing or its
 status does not fit the test's engine.
 """
@@ -51,6 +54,12 @@ TOPIC_SURCHARGED = "0x53b6cbefe01d231db98503c27ea75abd19da159cc009ff27812716ef5c
 TOPIC_EXIT_PRICED = "0x52df75a3f3c08936a5ae3c1260aba16ce9c44fc621172efd273e19cd08bcd7c0"
 TOPIC_WITHHELD = "0xd755cf2b2d13a7d7f419a7b856de1b7b90e8246beac5f84657f9a5632e731b22"
 TOPIC_INCENTIVE_PAID = "0x5dcd47054f619252fcd1f5112e9e2461f66eab6bead2ccd724ee9cb15c1c7727"
+# Settled(bytes32,bytes32,uint256,uint256,uint256,uint256): PoolId is a bytes32 value type in the signature.
+TOPIC_SETTLED = "0x59fd378c6c9325f7736a9923f7b79b5875ae059bd27c3d65db9a5c2522b7dd5d"
+# Bar colour for the generated Mermaid charts, so they read on GitHub's light and dark themes.
+XY_INIT = '%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2f6fdb"}}}}%%'
+# Files whose report blocks this script fills; a missing file is skipped.
+TARGETS = ["README.md", "docs/DEEP_DIVE.md"]
 DEMO_STEPS = [
     ("1", "Baseline: the base book, LP A and LP B add liquidity; LP A and LP B start incentive windows.", "R-01"),
     ("2", "LP B withdraws half its aged liquidity; the next buy opens a new block.", "R-04"),
@@ -233,6 +242,96 @@ def _demo() -> str:
     return head + "\n".join(rows) + note
 
 
+def _demo_ledger() -> tuple[str, dict]:
+    """The demo's money in and out (D-01 on the live hook): every surcharge, young-exit refund and forfeit the hook
+    took, against every amount it settled to a position, from the same broadcast records as the demo table. Step 6
+    settles LP A, then LP B (script/DemoSteps.sol), so the settled amounts are labelled in that order."""
+    tracked = _sh("git", "ls-files", "broadcast/Demo.s.sol/1301").split("\n")
+    runs = sorted(f for f in tracked if re.search(r"run-[0-9]+\.json$", f))
+    if len(runs) != len(DEMO_STEPS):
+        return "The demo has not been recorded yet: `make sepolia-all`.", {}
+    word = lambda data, i: int(data[2 + 64 * i: 2 + 64 * (i + 1)], 16)
+    flows_in, flows_out = [], []
+    for (step, _, _), path in zip(DEMO_STEPS, runs):
+        run = json.loads((ROOT / path).read_text())
+        for r in run["receipts"]:
+            block = int(r["blockNumber"], 16)
+            for log in r["logs"]:
+                t0, d = log["topics"][0], log["data"]
+                if t0 == TOPIC_SURCHARGED:
+                    ask = bool(word(d, 0))
+                    amounts = (0, word(d, 2)) if ask else (word(d, 2), 0)
+                    flows_in.append((f"Surcharge on {'an ask' if ask else 'a bid'}-side swap", step, block, amounts))
+                elif t0 == TOPIC_EXIT_PRICED:
+                    if word(d, 1) or word(d, 2):
+                        flows_in.append(("Young-exit refund", step, block, (word(d, 1), word(d, 2))))
+                    if word(d, 3) or word(d, 4):
+                        flows_in.append(("Young-exit forfeit", step, block, (word(d, 3), word(d, 4))))
+                elif t0 == TOPIC_SETTLED:
+                    who = "LP A" if not flows_out else "LP B" if len(flows_out) == 1 else f"position {len(flows_out) + 1}"
+                    flows_out.append((f"Settled to {who}", step, block, (word(d, 2), word(d, 3))))
+    tin = [sum(f[3][k] for f in flows_in) for k in (0, 1)]
+    tout = [sum(f[3][k] for f in flows_out) for k in (0, 1)]
+    dust = [tin[k] - tout[k] for k in (0, 1)]
+    cols = [k for k in (0, 1) if tin[k] or tout[k]] or [1]
+    amt = lambda a: " | ".join(f"{a[k] / 10**18:,.4f}" for k in cols)
+    raw = lambda a: " | ".join(f"{a[k]:,}" for k in cols)
+    head = ("| Flow | Step | Block | " + " | ".join(f"Token {k} (tokens)" for k in cols) + " | "
+            + " | ".join(f"Token {k} (base units)" for k in cols) + " |\n|---|---|---|" + "---|" * (2 * len(cols)) + "\n")
+    rows = [f"| {w} | {st} | {b:,} | {amt(a)} | {raw(a)} |" for w, st, b, a in flows_in]
+    rows.append(f"| **Into the hook** | | | {amt(tin)} | {raw(tin)} |")
+    rows += [f"| {w} | {st} | {b:,} | {amt(a)} | {raw(a)} |" for w, st, b, a in flows_out]
+    rows.append(f"| **Out to positions** | | | {amt(tout)} | {raw(tout)} |")
+    rows.append(f"| Rounding dust left in the hook (D-01) | | | | {raw(dust)} |")
+    ratio = ""
+    if len(flows_out) == 2 and flows_out[1][3][cols[-1]]:
+        a, b = flows_out[0][3][cols[-1]], flows_out[1][3][cols[-1]]
+        ratio = f"\n\nLP A received {a / b:.4f} times what LP B received ({a:,} to {b:,} base units)."
+    k = cols[-1]
+    nodes = "\n".join(f'    I{i}["{w}, step {st}<br/>{f[k] / 10**18:,.4f}"] --> H' for i, (w, st, _, f) in enumerate(flows_in))
+    outs = "\n".join(f'    H --> O{i}["{w}<br/>{f[k] / 10**18:,.4f}"]' for i, (w, _, _, f) in enumerate(flows_out))
+    chart = ("\n\n```mermaid\nflowchart LR\n" + nodes + f'\n    H(("Hook ledger<br/>{tin[k] / 10**18:,.4f} in<br/>'
+             f'{tout[k] / 10**18:,.4f} out"))\n' + outs + f'\n    H -.-> D["{dust[k]:,} base units of dust<br/>stay in the hook"]\n```')
+    note = ("\n\nDecoded by `make report` from the `Surcharged`, `ExitPriced` and `Settled` events in "
+            "`broadcast/Demo.s.sol/1301/`. Settled amounts are owed to the position until it calls `claim`.")
+    data = {"in": {f"token{k}": tin[k] for k in (0, 1)}, "out": {f"token{k}": tout[k] for k in (0, 1)},
+            "dust": {f"token{k}": dust[k] for k in (0, 1)},
+            "flows": [{"what": w, "step": st, "block": b, "amount0": a[0], "amount1": a[1]} for w, st, b, a in flows_in + flows_out]}
+    return head + "\n".join(rows) + ratio + chart + note, data
+
+
+def _properties() -> tuple[str, dict]:
+    """The numbered properties per family in docs/PROPERTIES.md; stretch rows such as D-05b are left out."""
+    text = (ROOT / "docs" / "PROPERTIES.md").read_text()
+    families = []
+    for m in re.finditer(r"^## ([A-Z]): (.+?) \((.+?)\)\s*$(.*?)(?=^## |\Z)", text, re.M | re.S):
+        letter, title, where, body = m.groups()
+        ids = sorted(set(re.findall(r"^\| \*{0,2}(" + letter + r"-[0-9]{2})\*{0,2} \|", body, re.M)))
+        families.append((letter, title, where, ids))
+    total = sum(len(ids) for *_, ids in families)
+    rows = [f"| {l} | {t} | {w} | {len(ids)} | {ids[0]} to {ids[-1]} |" for l, t, w, ids in families if ids]
+    table = ("| Family | What it guards | Where in the SPEC | Properties | IDs |\n|---|---|---|---|---|\n" + "\n".join(rows)
+             + f"\n| | **Total** | | **{total}** | |")
+    top = max(len(ids) for *_, ids in families) + 2
+    chart = ("\n\n```mermaid\n" + XY_INIT + "\nxychart-beta horizontal\n    title \"" + f"{total} numbered properties, by family" + "\"\n    x-axis ["
+             + ", ".join(f'"{l} {t.replace("the ", "")}"' for l, t, _, ids in families if ids) + f"]\n    y-axis \"Properties\" 0 --> {top}\n    bar ["
+             + ", ".join(str(len(ids)) for *_, ids in families if ids) + "]\n```")
+    note = "\n\nCounted by `make report` from the rows of [docs/PROPERTIES.md](docs/PROPERTIES.md); D-05b is a stretch goal and not counted."
+    return table + chart + note, {l: len(ids) for l, _, _, ids in families}
+
+
+def _tests_chart(counts: dict) -> str:
+    """The test functions per engine as a bar chart, the same numbers as the tests table."""
+    short = {"Foundry unit": "Unit", "Foundry fuzz": "Fuzz", "Foundry invariants": "Invariants",
+             "Chimera (Echidna, Medusa, Foundry)": "Chimera", "Halmos": "Halmos",
+             "Halmos (deferred, not gating)": "Halmos, by hand", "Differential (Python reference)": "Differential"}
+    order = [e for e in short if e in counts or e == "Halmos (deferred, not gating)"]
+    top = (max(counts.values()) // 20 + 1) * 20
+    return ("```mermaid\n" + XY_INIT + "\nxychart-beta horizontal\n    title \"" + f"{sum(counts.values())} test functions, by engine" + "\"\n    x-axis ["
+            + ", ".join(f'"{short[e]}"' for e in order) + f"]\n    y-axis \"Test functions\" 0 --> {top}\n    bar ["
+            + ", ".join(str(counts.get(e, 0)) for e in order) + "]\n```")
+
+
 def _backtest() -> str:
     """The backtest's tables, as `reference/backtest/run.py` prints them."""
     out = subprocess.run([sys.executable, "-I", str(ROOT / "reference" / "backtest" / "run.py")], cwd=ROOT,
@@ -253,18 +352,27 @@ def main() -> int:
     counts_md, counts = _counts(every)
     claims_md, claims = _claims(tests, sha)
     deploy_md, deploy = _deployments()
-    readme_path = ROOT / "README.md"
-    readme = readme_path.read_text()
+    ledger_md, ledger = _demo_ledger()
+    props_md, props = _properties()
     sections = [("tests", counts_md), ("gas", gas_md), ("claims", claims_md), ("deployments", deploy_md),
-                ("depth", _depth()), ("demo", _demo()), ("backtest", _backtest())]
-    for name, body in sections:
-        if f"<!-- report:begin {name} -->" in readme:
-            readme = _write(readme, name, body)
-    readme_path.write_text(readme)
+                ("depth", _depth()), ("demo", _demo()), ("backtest", _backtest()), ("demo-ledger", ledger_md),
+                ("properties", props_md), ("tests-chart", _tests_chart(counts))]
+    for target in TARGETS:
+        path = ROOT / target
+        if not path.exists():
+            continue
+        text = path.read_text()
+        for name, body in sections:
+            if f"<!-- report:begin {name} -->" in text:
+                # A file under docs/ links to its neighbours without the docs/ prefix the README needs.
+                text = _write(text, name, body.replace("](docs/", "](") if target.startswith("docs/") else body)
+        path.write_text(text)
     summary = {"commit": sha, "chainId": 1301, "deployments": deploy, "gas": gas,
-               "testFunctions": counts, "claims": claims, "mutationScore": None}
+               "testFunctions": counts, "properties": props, "demoLedger": ledger, "claims": claims,
+               "mutationScore": None}
     (ROOT / "docs" / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print(f"report: {sum(counts.values())} test functions, {len(claims)} claims, pinned to {sha[:7]}")
+    print(f"report: {sum(counts.values())} test functions, {sum(props.values())} properties, {len(claims)} claims, "
+          f"pinned to {sha[:7]}")
     return 0
 
 
