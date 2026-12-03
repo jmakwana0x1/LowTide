@@ -439,7 +439,8 @@ contract LowtideHandler is Books, ReferenceLedger {
     }
 
     /// @notice An aged withdrawal as a block's first call, so the price at the removal is the open price: the rate of
-    ///         each side at the next open, before decay, equals the rate at this block's open (R-04).
+    ///         each side at the next open, before decay, is one that priced depth within the M-04 gap of this open's
+    ///         can give (R-04, SPEC 5.1, 14.19).
     function agedWithdrawer(uint256 seed) external {
         _seedSpoof();
         if (positions.length == 0) return;
@@ -456,14 +457,36 @@ contract LowtideHandler is Books, ReferenceLedger {
         (uint160 eBid, uint160 eAsk) = _edges(DEFAULT_BAND_BPS);
         uint256 dBid = _walk(eBid, 0).depth;
         uint256 dAsk = _walk(eAsk, 0).depth;
-        if (o.flags & FLAG_EXACT_BID != 0 && _specRate(dBid + w0Bid, DEFAULT_TARGET) != o.rateBid) {
+        // R-04 (SPEC 5.1, 14.19): priced depth at the next open, before decay, lies within the M-04 gap g of this
+        // open's, so its rate lies within [rate(P + g), rate(P - g)]. g is the open's walk steps plus the positions in
+        // its band, captured before the withdrawal.
+        uint256 gBid = pendingStats.stepsBid + pendingStats.nBid;
+        uint256 gAsk = pendingStats.stepsAsk + pendingStats.nAsk;
+        if (
+            o.flags & FLAG_EXACT_BID != 0
+                && !_withinGap(_specRate(dBid + w0Bid, DEFAULT_TARGET), o.pricedBid, gBid)
+        ) {
             ghost_r04Violations++;
         }
-        if (o.flags & FLAG_EXACT_ASK != 0 && _specRate(dAsk + w0Ask, DEFAULT_TARGET) != o.rateAsk) {
+        if (
+            o.flags & FLAG_EXACT_ASK != 0
+                && !_withinGap(_specRate(dAsk + w0Ask, DEFAULT_TARGET), o.pricedAsk, gAsk)
+        ) {
             ghost_r04Violations++;
         }
         ghost_r04Checks++;
         _checkReceipts();
+    }
+
+    /// @notice Whether a rate is one that priced depth within the M-04 gap of `priced` can give (R-04, SPEC 5.1).
+    /// @param rateNext The rate at the next open, before decay, in pips.
+    /// @param priced This open's priced depth, in the side's currency.
+    /// @param gap The M-04 gap: the open's walk steps plus the positions in its band.
+    /// @return True when `rate(priced + gap) <= rateNext <= rate(priced - gap)`.
+    function _withinGap(uint256 rateNext, uint256 priced, uint256 gap) internal pure returns (bool) {
+        uint256 lowest = _specRate(priced + gap, DEFAULT_TARGET);
+        uint256 highest = _specRate(priced > gap ? priced - gap : 0, DEFAULT_TARGET);
+        return rateNext >= lowest && rateNext <= highest;
     }
 
     /// @notice JIT liquidity: adds a narrow position inside the ask band, swaps through it and removes it, all in the

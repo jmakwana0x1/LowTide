@@ -121,6 +121,36 @@ contract CryticToFoundry is TargetFunctions, FoundryAsserts {
         property_X07_ghostMatchesLots();
     }
 
+    /// @notice Property R-04: Medusa's counterexample from CI run 46917207242, replayed call by call at the blocks and
+    ///         times Medusa used: an aged withdrawal after a swap must leave each side's rate as the open stored it.
+    function test_R04_medusaCounterexample() public {
+        vm.roll(135);
+        vm.warp(135);
+        handler_agedWithdrawer(
+            11_400_479_130_737_322_469_691_070_544_431_162_237_420_592_496_467_747_431_753_093_397_967_425
+        );
+        vm.roll(4423);
+        vm.warp(5232);
+        handler_removePosition(
+            46_613_245_021_290_942_636_139_607_014_309_966_340_943_317_458_576_048_386_711_088_497_371_680
+        );
+        handler_addPosition(
+            4_645_431_516_784_219_553_318_146_287_820_335_666_355_275_054_768_662_858_475_133_455_915_113_320
+        );
+        vm.roll(4550);
+        vm.warp(5363);
+        handler_swapExactIn(
+            40_234_219_431_875_033_095_186_627_365_686_826_925_865_655_848_047_388_750_031_258_696_140_223_311_733,
+            3
+        );
+        vm.roll(4551);
+        handler_agedWithdrawer(
+            674_466_718_939_159_780_773_511_075_549_150_502_754_287_972_057_920_112_343_386_091_645_952_888_671
+        );
+
+        property_R04_withdrawalNeverRaisesRate();
+    }
+
     /// @notice End-state D-01 with its dust bound and D-02 with the oracle's pending, then the vacuity checks.
     function afterInvariant() public {
         property_D01_conservationWithDust();

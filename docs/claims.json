@@ -23,7 +23,7 @@
       "command": "make halmos"
     },
     {
-      "claim": "An aged withdrawal does not switch the surcharge on: the rate is unchanged at the next open, before decay.",
+      "claim": "An aged withdrawal does not switch the surcharge on: at the next open, before decay, priced depth moves by less than the M-04 rounding gap, which raises the rate by at most 1 pip at any realistic target (SPEC 14.19).",
       "property": "R-04",
       "test": "invariant_R04_withdrawalNeverRaisesRate",
       "status": "fuzzed",

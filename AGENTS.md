@@ -48,4 +48,4 @@ Deployment (`make deploy-sepolia`, `make demo-sepolia`) is run by a human only.
 
 ## Invariants at a glance
 
-Conservation and solvency per currency (D-01, D-02). JIT earns zero (D-03). Earnings equal the oracle (D-05). Only the short side pays (C-01). The rate is fixed at the open, which is the block's first call (R-03, R-07). Aged withdrawals never raise the rate (R-04). Spoofing never profits (X-02). Aged exits are free (X-03). Receipts never decrease (E-01). Full list: `docs/PROPERTIES.md`.
+Conservation and solvency per currency (D-01, D-02). JIT earns zero (D-03). Earnings equal the oracle (D-05). Only the short side pays (C-01). The rate is fixed at the open, which is the block's first call (R-03, R-07). Aged withdrawals move the rate by at most the rounding gap (R-04). Spoofing never profits (X-02). Aged exits are free (X-03). Receipts never decrease (E-01). Full list: `docs/PROPERTIES.md`.

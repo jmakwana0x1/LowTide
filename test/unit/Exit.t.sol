@@ -14,6 +14,7 @@ import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/Pool
 import {ILowtide} from "../../src/interfaces/ILowtide.sol";
 import {BandEdges} from "../../src/libraries/BandEdges.sol";
 import {BandMeter} from "../../src/libraries/BandMeter.sol";
+import {RateCurve} from "../../src/libraries/RateCurve.sol";
 import {
     BlockRecord,
     EXPIRY_PER_OPEN,
@@ -124,6 +125,29 @@ contract ExitTest is Books {
             "priced depth within the M-04 gap (steps + n)"
         );
         assertEq(_specRate(undecayed), before.rateAsk, "the rate is unchanged");
+    }
+
+    /// @notice Property R-04, SPEC 14.19: at a band emptied down to rounding dust, the M-04 gap moves the rate by one
+    ///         pip. The hook's rate at priced depth 1 floors to one pip below its rate at 0, the cap; at the default
+    ///         target a gap of one unit moves the rate by at most one pip anywhere on the ramp.
+    /// @dev Expected values are the SPEC 5.3 ramp written out (`_specRate`).
+    function test_R04_emptiedBandMovesOnePip() public pure {
+        uint24 atZero = RateCurve.rate(0, DEFAULT_TARGET, DEFAULT_THRESHOLD_BPS, DEFAULT_MAX_RATE_PIPS);
+        uint24 atOne = RateCurve.rate(1, DEFAULT_TARGET, DEFAULT_THRESHOLD_BPS, DEFAULT_MAX_RATE_PIPS);
+
+        assertEq(atZero, DEFAULT_MAX_RATE_PIPS, "an empty band prices at the cap");
+        assertEq(atOne, DEFAULT_MAX_RATE_PIPS - 1, "one unit of dust floors one pip below it");
+        assertEq(atZero, _specRate(0), "SPEC 5.3 at 0");
+        assertEq(atOne, _specRate(1), "SPEC 5.3 at 1");
+        uint256 shortAt = uint256(DEFAULT_TARGET) * (10_000 - DEFAULT_THRESHOLD_BPS) / 10_000;
+        uint256[4] memory priced = [uint256(1), shortAt / 2, shortAt - 1, shortAt];
+        for (uint256 i; i < priced.length; i++) {
+            assertLe(
+                _specRate(priced[i] - 1) - _specRate(priced[i]),
+                1,
+                "a one-unit gap moves the rate by at most one pip"
+            );
+        }
     }
 
     /// @notice Property R-05: a young withdrawal adds nothing to `W`, and priced depth returns to its level before the
